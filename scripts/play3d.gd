@@ -3,7 +3,7 @@ extends "res://scripts/combat3d.gd"
 ## 复用 combat3d 的竞技场、HUD、相机、顿帧与自动战斗驱动，只重写流程层。
 ## --demo 自动战斗；--god 玩家不受伤害（自动跑通全程用）；--capture 预定时刻截帧存 play_%d.png。
 
-const HERO_MODEL := "res://art/models/feisun_s1.glb"
+const HERO_MODEL := "res://art/models/feisun_s2.glb"
 const WAVE_COUNTS := [3, 4, 5]
 const INTERMISSION := 2.0
 const PLAY_CAPTURE_TIMES := [2.0, 6.0, 12.0, 20.0]

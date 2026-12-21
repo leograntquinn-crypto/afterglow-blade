@@ -7,9 +7,9 @@ func _init() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	var packed := load("res://art/models/feisun_s1.glb") as PackedScene
+	var packed := load("res://art/models/feisun_s2.glb") as PackedScene
 	if packed == null:
-		print("SPRINGBONE BLOCKED: feisun_s1.glb unavailable")
+		print("SPRINGBONE BLOCKED: feisun_s2.glb unavailable")
 		quit(1)
 		return
 	var model := packed.instantiate()

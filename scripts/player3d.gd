@@ -1,7 +1,7 @@
 extends CharacterBody3D
 ## 3D 玩家；所有帧计数以 60Hz 物理帧运行。
 const MOVE_SPEED := 4.2
-const RUN_CLIP_SPEED := 2.26 # run 片段自然速度实测（P0 诊断：Hip 位移 2.827m / 周期 1.25s）
+const RUN_CLIP_SPEED := 4.2 # S2 run 按 A 路线重做后自然速度实测 4.20 m/s（4b），播放倍率 = 4.2/4.2 = 1.0，第 1 轮临时补丁就此恢复
 const ACCEL := 28.0 # 起步/停步加速度（Fable 指导 ②.1：25–30 m/s²，约 0.15s 到满速/停稳）
 const JUMP_SPEED := 5.2
 const GRAVITY := 15.68
