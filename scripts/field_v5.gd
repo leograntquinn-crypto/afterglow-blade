@@ -15,6 +15,9 @@ const HEIGHT_PIXELS := 1537
 const HEIGHT_SCALE := 40.0
 const HEIGHT_OFFSET := -4.0
 const COLLISION_STEP := 1.0
+const PBR_MATERIAL_PATH := "res://art/terrain/field_v5_pbr.tres"
+const PBR_TEX_DIR := "res://art/terrain/textures/"
+const PBR_LAYERS := ["snow", "rock", "dirt", "grass"]
 
 var height_image: Image
 var terrain_shader: Shader
@@ -50,10 +53,19 @@ func _load_assets() -> void:
 		missing_assets.append(ENV_PATH)
 
 func _build_terrain() -> void:
-	field_material = ShaderMaterial.new()
-	field_material.shader = terrain_shader
-	var splat := load(SPLAT_PATH) as Texture2D
-	field_material.set_shader_parameter("splat_map", splat)
+	# Prefer the authored PBR material (art/terrain/field_v5_pbr.tres). Its
+	# Texture2DArray parameters are not bound in the file: Godot 4.7 does not
+	# serialize code-created layered textures (their layers save as nulls),
+	# so the arrays are assembled at load time from the shipped layer maps.
+	var pbr := load(PBR_MATERIAL_PATH) as ShaderMaterial
+	if pbr != null:
+		field_material = pbr
+	else:
+		field_material = ShaderMaterial.new()
+		field_material.shader = terrain_shader
+		var splat := load(SPLAT_PATH) as Texture2D
+		field_material.set_shader_parameter("splat_map", splat)
+	_bind_pbr_arrays()
 	var img := height_image
 	for tz in TILE_COUNT:
 		for tx in TILE_COUNT:
@@ -82,6 +94,38 @@ func _build_terrain() -> void:
 			body.add_child(collision)
 			tile.add_child(body)
 
+func _bind_pbr_arrays() -> void:
+	var albedo := _make_layer_array("_albedo_2k.png", 2048)
+	var normal := _make_layer_array("_nor_gl_2k.png", 1024)
+	var rough := _make_layer_array("_rough_2k.png", 1024)
+	if albedo != null and normal != null and rough != null:
+		field_material.set_shader_parameter("albedo_array", albedo)
+		field_material.set_shader_parameter("normal_array", normal)
+		field_material.set_shader_parameter("rough_array", rough)
+		field_material.set_shader_parameter("use_textures", true)
+	else:
+		push_warning("Field v5: PBR layer textures incomplete, textured layers disabled")
+		field_material.set_shader_parameter("use_textures", false)
+
+func _make_layer_array(suffix: String, size: int) -> Texture2DArray:
+	var images: Array[Image] = []
+	for layer in PBR_LAYERS:
+		var tex := load(PBR_TEX_DIR + layer + suffix) as Texture2D
+		if tex == null:
+			return null
+		var img := tex.get_image()
+		if img == null:
+			return null
+		img.convert(Image.FORMAT_RGBA8)
+		if img.get_width() != size:
+			img.resize(size, size, Image.INTERPOLATE_LANCZOS)
+		img.generate_mipmaps()
+		images.append(img)
+	var arr := Texture2DArray.new()
+	if arr.create_from_images(images) != OK:
+		return null
+	return arr
+
 func _make_tile(x0: int, z0: int) -> MeshInstance3D:
 	var vertices := PackedVector3Array()
 	var normals := PackedVector3Array()
@@ -98,7 +142,12 @@ func _make_tile(x0: int, z0: int) -> MeshInstance3D:
 	for z in 32:
 		for x in 32:
 			var i := z * 33 + x
-			indices.append_array(PackedInt32Array([i, i + 33, i + 1, i + 1, i + 33, i + 34]))
+			# Winding fixed 2026-12-21 (scene v5 asset-package verification):
+			# the original order (i, i+33, i+1) wound front faces DOWNWARD, so
+			# with the terrain shader's cull_back the terrain was invisible from
+			# above. Proven by minimal repro: original winding renders nothing
+			# from above, flipped winding renders correctly.
+			indices.append_array(PackedInt32Array([i, i + 1, i + 33, i + 1, i + 34, i + 33]))
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices
