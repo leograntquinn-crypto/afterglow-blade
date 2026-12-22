@@ -1,5 +1,5 @@
 extends SceneTree
-## Mac 真窗口渲染截帧：普攻 f0/f3/f6/f10/f16 近景存 /tmp/knight_f*.png
+## 渲染截帧：普攻近景存 captures_slow_attack/（Quinn令调慢后 f0/6/11/12/18/30）
 
 func _init() -> void:
 	var scene = (load("res://scenes/play3d.tscn") as PackedScene).instantiate()
@@ -16,12 +16,13 @@ func _init() -> void:
 	for i in 30:
 		await process_frame
 	fighter.call("start_attack", 0)
-	for f in 20:
+	for f in 36:
 		await physics_frame
 		await RenderingServer.frame_post_draw
-		if f in [0, 3, 6, 10, 16]:
+		if f in [0, 6, 11, 12, 18, 30]:
 			var img := root.get_texture().get_image()
-			img.save_png("/tmp/knight_f%d.png" % f)
+			DirAccess.make_dir_recursive_absolute("res://captures_slow_attack")
+			img.save_png("res://captures_slow_attack/knight_f%d.png" % f)
 			print("RENDER saved f", f, " size=", img.get_size(),
 				" cur=", fighter.anim_player.current_animation,
 				" pos=", fighter.anim_player.current_animation_position)

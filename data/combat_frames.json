@@ -114,6 +114,26 @@
     "target_search_radius": 6.0,
     "target_turn_deg_per_sec": 360
   },
+  "knight_attack": {
+    "atk_from": [
+      0.7,
+      0.8,
+      0.9
+    ],
+    "attack_frames": 36,
+    "cancel_frame": 24,
+    "contact_frame": 12,
+    "note": "Quinn 2026-12-22 令调慢普攻「动作是有了但没必要那么快，正常一些」：骑士/Mixamo 普攻专用帧数据，S2 冻结帧（22/6/10）不变",
+    "phase_bounds": [
+      12,
+      24
+    ],
+    "phase_speeds": [
+      1.0,
+      1.3,
+      0.9
+    ]
+  },
   "poise": {
     "boss_max": 30,
     "broken_stun_frames": 40,
@@ -140,6 +160,7 @@
   },
   "weapon_mount": {
     "draw_frames": 6,
+    "enabled": true,
     "min_clearance_m": 0.02,
     "sheath_blade_dir_local": [
       0.1,
@@ -152,8 +173,7 @@
       0.24,
       -0.03,
       0.03
-    ],
-    "enabled": true
+    ]
   },
   "wrist_overlay": {
     "axis_local": [

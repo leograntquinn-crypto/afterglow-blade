@@ -94,10 +94,17 @@ var atk2_from := ATTACK2_PLAY_FROM
 # 峰值对齐接触帧 6）与前摇慢/打击快/收招慢速度曲线。Quinn 2026-12-22 判
 # 「没有动作」后修复：旧版 combo 4.6 倍速 + 同名片段不重启 + 0.12s 混合。
 var knight_mode := false
-# 起播相位按刃向扫描对齐（tools/probe_clip_scan.gd）：接触帧 6 时刃向朝前峰值
-# downward t≈0.90 / horizontal t≈1.00 / backhand t≈1.10，前摇 6f×1.6 倍速推进 0.16s。
-var knight_atk_from := [0.74, 0.84, 0.94]
-var knight_atk_speeds := [1.6, 2.4, 1.2] # f0-5 前摇 / f6-11 打击 / f12-21 收招（Quinn判看不见，再放慢）
+# Quinn 2026-12-22 令调慢普攻「没必要那么快，正常一些」：接近 Mixamo 原速，
+# 总时长 36f=0.60s/刀，接触帧 12，24f 起可提前取消衔接下一段（连招约 0.40s/段）。
+# 参数 data/combat_frames.json knight_attack 段；S2 冻结帧 22/6/10 不变。
+var attack_frames := ATTACK_FRAMES
+var contact_frame := CONTACT_FRAME
+var cancel_frame := CANCEL_FRAME
+# 起播相位按刃向扫描对齐（tools/probe_clip_scan.gd）：刃向朝前峰值
+# downward t≈0.90 / horizontal t≈1.00 / backhand t≈1.10，
+# 前摇 12f×1.0 倍速推进 0.20s，起播点=峰值-0.20。
+var knight_atk_from := [0.70, 0.80, 0.90]
+var knight_atk_speeds := [1.0, 1.3, 0.9] # f0-11 前摇 / f12-23 打击 / f24-35 收招
 var magnet_target: Node3D
 var magnet_remaining := 0.0
 var magnet_dir := Vector3.FORWARD
@@ -460,7 +467,7 @@ func _wrist_angle_deg() -> float:
 	var contact := -999
 	match state:
 		"attack", "counter":
-			contact = CONTACT_FRAME if state == "attack" else _cfg_i("counter_hit_frame", 6)
+			contact = contact_frame if state == "attack" else _cfg_i("counter_hit_frame", 6)
 		"execute":
 			var h1 := _cfg_i("execute_hit1_frame", 10)
 			var h2 := _cfg_i("execute_hit2_frame", 22)
@@ -498,6 +505,15 @@ func _setup_animation(model: Node) -> void:
 	var skel_check := model.find_children("*", "Skeleton3D", true, false)
 	if not skel_check.is_empty() and model_path.contains("knight"):
 		knight_mode = true
+		attack_frames = CombatConfig.integer("knight_attack", "attack_frames", 36)
+		contact_frame = CombatConfig.integer("knight_attack", "contact_frame", 12)
+		cancel_frame = CombatConfig.integer("knight_attack", "cancel_frame", 24)
+		var ka_speeds: Array = CombatConfig.section("knight_attack").get("phase_speeds", [])
+		if ka_speeds.size() == 3:
+			knight_atk_speeds = [float(ka_speeds[0]), float(ka_speeds[1]), float(ka_speeds[2])]
+		var ka_from: Array = CombatConfig.section("knight_attack").get("atk_from", [])
+		if ka_from.size() == 3:
+			knight_atk_from = [float(ka_from[0]), float(ka_from[1]), float(ka_from[2])]
 		# 轨道路径是 %GeneralSkeleton:...；若导入器版本差异没改名，运行时补改名，
 		# 否则全部 Mixamo 轨道对不上骨骼、模型静止（Mac 4.6 疑似此因）。
 		var kskel := skel_check[0] as Skeleton3D
@@ -725,25 +741,31 @@ func _physics_process(delta: float) -> void:
 			match state:
 				"attack":
 					if knight_mode and anim_player != null:
-						# 前摇慢/打击快/收招慢：峰值手速落在接触帧 6。
-						var phase_speed: float = knight_atk_speeds[0] if state_t < CONTACT_FRAME \
-							else (knight_atk_speeds[1] if state_t < 12 else knight_atk_speeds[2])
+						# 接近原速：前摇 1.0/打击 1.3/收招 0.9，刃向峰值落在接触帧。
+						var phase_speed: float = knight_atk_speeds[0] if state_t < contact_frame \
+							else (knight_atk_speeds[1] if state_t < cancel_frame else knight_atk_speeds[2])
 						anim_speed = phase_speed
 						anim_player.speed_scale = phase_speed
-					if (atk_idx < 2 and state_t == 5) or (atk_idx == 2 and state_t == 1):
+					if state_t == contact_frame - 1:
 						_spawn_slash_fx()
-					if state_t == CONTACT_FRAME:
+					if state_t == contact_frame:
 						collision_mask = 1 | 4
 						_do_hit()
-					if 1 <= state_t and state_t < CONTACT_FRAME:
+					if 1 <= state_t and state_t < contact_frame:
 						_magnet_step(delta)
-					if state_t == CANCEL_FRAME:
+					if state_t >= contact_frame and buf_attack_age <= ATTACK_BUFFER:
+						buffered = true
+					if state_t >= cancel_frame and atk_idx < 2 \
+							and (buffered or buf_attack_age <= ATTACK_BUFFER):
+						# 提前取消：收招段可直接衔接下一段，连招不拖沓。
+						start_attack(atk_idx + 1)
+					elif state_t == cancel_frame:
 						if buf_attack_age <= ATTACK_BUFFER:
 							buffered = true
 						buf_attack_age = 999
 					velocity.x = move_toward(velocity.x, 0, 8 * delta)
 					velocity.z = move_toward(velocity.z, 0, 8 * delta)
-					if state_t >= ATTACK_FRAMES:
+					if state_t >= attack_frames:
 						collision_mask = 1 | 4
 						if buffered and atk_idx < 2:
 							start_attack(atk_idx + 1)
@@ -1276,10 +1298,10 @@ func _acquire_target() -> void:
 func _magnet_step(delta: float) -> void:
 	if magnet_remaining <= 0.0:
 		return
-	var frames_left := maxf(1.0, float(CONTACT_FRAME - state_t))
+	var frames_left := maxf(1.0, float(contact_frame - state_t))
 	var step: float = minf(magnet_remaining / frames_left, magnet_remaining)
 	if magnet_target == null:
-		step = minf(step, MAGNET_NO_TARGET / float(CONTACT_FRAME - 1))
+		step = minf(step, MAGNET_NO_TARGET / float(contact_frame - 1))
 	var move := magnet_dir * step
 	var target_d := magnet_remaining
 	if magnet_target != null and is_instance_valid(magnet_target) and magnet_target.hp > 0:
@@ -1295,7 +1317,7 @@ func _magnet_step(delta: float) -> void:
 		magnet_remaining = 0.0
 		return
 	magnet_remaining -= step
-	if magnet_target != null and is_instance_valid(magnet_target) and state_t >= CONTACT_FRAME - 1:
+	if magnet_target != null and is_instance_valid(magnet_target) and state_t >= contact_frame - 1:
 		var final_offset := magnet_target.global_position - global_position
 		final_offset.y = 0.0
 		if final_offset.length() > MAGNET_STANDOFF:

@@ -54,11 +54,11 @@ func _init() -> void:
 	_sample(fighter, "idle_sheathed")
 	for idx in 3:
 		fighter.call("start_attack", idx)
-		for f in 24:
+		for f in 40:
 			await physics_frame
-			if f in [0, 2, 4, 6, 8, 12, 18]:
+			if f in [0, 4, 8, 11, 12, 18, 24, 35]:
 				_sample(fighter, "atk%d_f%d" % [idx, f])
-			if f == 5:
+			if f == 11:
 				var basis: Basis = fighter.call("_slash_basis")
 				var blade: Vector3 = fighter.call("_sword_blade_dir")
 				var vel: Vector3 = fighter.get("_sword_tip_vel")
