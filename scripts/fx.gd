@@ -29,6 +29,9 @@ const SPEC_NORMAL2 := preload("res://data/fx/slash_normal2.tres")
 const SPEC_HEAVY := preload("res://data/fx/slash_heavy.tres")
 const SPEC_GRUNT := preload("res://data/fx/slash_grunt.tres")
 const SPEC_ULT := preload("res://data/fx/lightning_ult.tres")
+## Quinn 2026-12-22 令去掉雷电特效：电弧缠绕/雷击视觉全部禁用，
+## 大招保留数值与节奏，视觉改普通冲击波（预警圈+双冲击环+余烬）。
+const ELECTRIC_FX_ENABLED := false
 
 var _slash_mesh: ArrayMesh
 var _quad_mesh: QuadMesh
@@ -840,72 +843,45 @@ func spawn_lightning(pos: Vector3, on_strike: Callable) -> bool:
 	slot.crack.node.scale = Vector3.ONE * SPEC_ULT.radius * 2.7
 	slot.main_mi.visible = false
 	slot.glow_mi.visible = false
-	slot.branch_mi.visible = true
+	slot.branch_mi.visible = ELECTRIC_FX_ENABLED
 	slot.light.light_energy = 0.0
 	_active.append({"kind": "lightning", "slot": slot, "t": 0.0, "pos": pos,
 		"on_strike": on_strike, "struck": false, "regen_t": 1.0})
 	return true
 
 func _update_lightning(e: Dictionary, delta: float) -> void:
+	# Quinn 令去雷电：保留前摇/爆发/残留节奏与伤害回调，视觉为
+	# 预警圈收缩 -> 爆发帧双冲击环+余烬+闪光 -> 残留淡出，无电弧/烟柱/裂纹。
 	var slot: Dictionary = e.slot
 	var t: float = e.t
 	var charge := SPEC_ULT.charge
 	var burst_end := charge + SPEC_ULT.burst
 	var total := burst_end + SPEC_ULT.residual
-	e.regen_t += delta
 	if t < charge:
-		# 前摇：紫蓝预警圈收缩脉动 + 天空聚集电弧 + 微光渐强
 		var k := t / charge
 		var pulse := 0.75 + 0.25 * sin(t * 34.0)
 		slot.warn.mat.set_shader_parameter("alpha_mul", (0.25 + 0.75 * k) * pulse)
 		slot.warn.mat.set_shader_parameter("reveal", 1.0)
-		var s := SPEC_ULT.radius * 2.6 * lerpf(1.25, 1.0, k)
-		slot.warn.node.scale = Vector3.ONE * s
-		if e.regen_t >= 0.07:
-			e.regen_t = 0.0
-			_regen_lightning(slot, 0.35 + 0.4 * k)
-		slot.branch_mat.set_shader_parameter("alpha_mul", 0.18 + 0.5 * k * k)
-		slot.light.light_energy = 2.2 * k * k
+		var sc := SPEC_ULT.radius * 2.6 * lerpf(1.25, 1.0, k)
+		slot.warn.node.scale = Vector3.ONE * sc
+		slot.light.light_energy = 1.2 * k * k
 		return
 	if not e.struck:
 		e.struck = true
 		slot.warn.node.visible = false
-		slot.main_mi.visible = true
-		slot.glow_mi.visible = true
-		slot.crack.node.visible = true
-		slot.smoke.restart()
 		slot.embers.restart()
-		slot.sparks.restart()
-		_regen_lightning(slot, 1.0)
-		e.regen_t = 0.0
+		spawn_ring(e.pos + Vector3.UP * 0.25, 0.8, SPEC_ULT.radius * 2.2,
+			Color(0.85, 0.88, 0.95, 0.95), 2.4, 0.45)
+		spawn_ring(e.pos + Vector3.UP * 0.6, 0.4, SPEC_ULT.radius * 1.4,
+			Color(1.0, 0.85, 0.65, 0.9), 2.0, 0.35)
 		if e.on_strike.is_valid():
 			e.on_strike.call(e.pos)
 	if t < burst_end:
-		# 爆发：主干最亮、快速抖动重生、落点强闪
 		var k2 := (t - charge) / SPEC_ULT.burst
-		if e.regen_t >= 0.028:
-			e.regen_t = 0.0
-			_regen_lightning(slot, 1.0)
-		var flicker := _rng.randf_range(0.78, 1.0)
-		slot.main_mat.set_shader_parameter("alpha_mul", flicker)
-		slot.glow_mat.set_shader_parameter("alpha_mul", 0.55 * flicker)
-		slot.branch_mat.set_shader_parameter("alpha_mul", 0.95 * flicker)
-		slot.crack.mat.set_shader_parameter("reveal", clampf(k2 * 1.6, 0.0, 1.0))
-		slot.crack.mat.set_shader_parameter("alpha_mul", 1.0)
-		slot.light.light_energy = lerpf(9.5, 5.0, k2)
+		slot.light.light_energy = lerpf(6.0, 3.0, k2)
 		return
-	# 残留：电弧衰减闪烁、裂纹扩散后淡出、烟柱上飘（粒子自有寿命）
 	var k3 := clampf((t - burst_end) / SPEC_ULT.residual, 0.0, 1.0)
-	if e.regen_t >= 0.085:
-		e.regen_t = 0.0
-		_regen_lightning(slot, 1.0 - k3 * 0.7)
-	var decay := pow(1.0 - k3, 1.6) * _rng.randf_range(0.45, 1.0)
-	slot.main_mat.set_shader_parameter("alpha_mul", decay)
-	slot.glow_mat.set_shader_parameter("alpha_mul", decay * 0.5)
-	slot.branch_mat.set_shader_parameter("alpha_mul", decay * 0.9)
-	slot.crack.mat.set_shader_parameter("reveal", 1.0)
-	slot.crack.mat.set_shader_parameter("alpha_mul", pow(1.0 - k3, 1.25))
-	slot.light.light_energy = 5.0 * pow(1.0 - k3, 2.0)
+	slot.light.light_energy = 3.0 * pow(1.0 - k3, 2.0)
 	if t >= total:
 		slot.root.visible = false
 		slot.light.light_energy = 0.0
@@ -914,6 +890,8 @@ func _update_lightning(e: Dictionary, delta: float) -> void:
 
 ## 小电弧缠绕（弹反/处决/命中爆裂）：目标身上随机分叉电弧闪烁衰减。
 func spawn_arc_wrap(pos: Vector3, radius := 0.9, dur := 0.4) -> void:
+	if not ELECTRIC_FX_ENABLED:
+		return
 	var slot: Dictionary = {}
 	for s in _arc_pool:
 		if not s.busy:

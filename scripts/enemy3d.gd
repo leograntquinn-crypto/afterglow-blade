@@ -36,7 +36,13 @@ var stage: Node
 var player: CharacterBody3D
 var hp := MAX_HP
 var max_hp := MAX_HP
-var rank := "normal" # normal / elite / boss（D6/D10 接口；当前波次仍全 normal）
+var rank := "normal" # normal / elite / boss
+# 敌人变体（2026-12-22 接入）：模型暂用腐骨兵换色缩放占位，正式模型
+# （铁甲屠夫/影弓手/灰烛司祭本地生成）就绪后只换 model_path。
+var kind := "grunt" # grunt / elite / archer / priest
+var dmg := 8
+var move_speed := MOVE_SPEED
+var _projectiles: Array = []
 var attack_kind := "melee" # melee / ranged（D4 分池）
 var poise_max := 0.0
 var poise := 0.0
@@ -110,11 +116,12 @@ var _meshes: Array = []
 var _dissolved := false
 var snow_emitter: CPUParticles3D
 
-func setup(owner_stage: Node, target: CharacterBody3D, flying := false, boss_model := false) -> void:
+func setup(owner_stage: Node, target: CharacterBody3D, flying := false, boss_model := false, kind_in := "grunt") -> void:
 	stage = owner_stage
 	player = target
 	is_flying = flying
 	is_boss_model = boss_model
+	kind = kind_in
 	if boss_model:
 		rank = "boss"
 	collision_layer = 4
@@ -131,7 +138,7 @@ func setup(owner_stage: Node, target: CharacterBody3D, flying := false, boss_mod
 		_setup_asset_model()
 	else:
 		_setup_ground_model()
-	attack_kind = "ranged" if is_flying else "melee"
+	attack_kind = "ranged" if (is_flying or kind in ["archer", "priest"]) else "melee"
 	_build_hp_bar()
 	configure_rank(rank)
 	_flash_mat = StandardMaterial3D.new()
@@ -139,6 +146,7 @@ func setup(owner_stage: Node, target: CharacterBody3D, flying := false, boss_mod
 	_flash_mat.albedo_color = Color(1, 1, 1, 0.85)
 	_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_collect_meshes(visual)
+	_apply_variant()
 	var fx = stage.get("fx") if stage != null else null
 	if fx != null and not is_flying:
 		snow_emitter = fx.make_snow_emitter()
@@ -443,6 +451,156 @@ func _play_fly_anim(name: String) -> void:
 	anim_player.play(name, 0.12)
 
 
+## 变体数值/外观（占位：腐骨兵换色缩放；精英=铁甲屠夫位，弓手=影弓手位，祭司=灰烛司祭位）
+func _apply_variant() -> void:
+	if is_boss_model or is_flying:
+		return
+	var tint := Color.WHITE
+	match kind:
+		"elite":
+			rank = "elite"
+			max_hp = 150
+			dmg = 13
+			move_speed = 1.35
+			visual.scale = Vector3.ONE * 1.28
+			tint = Color(1.15, 0.55, 0.45)
+		"archer":
+			max_hp = 45
+			dmg = 7
+			move_speed = 1.9
+			visual.scale = Vector3.ONE * 0.94
+			tint = Color(0.55, 0.85, 0.65)
+		"priest":
+			max_hp = 55
+			dmg = 6
+			move_speed = 1.5
+			visual.scale = Vector3.ONE * 1.02
+			tint = Color(0.75, 0.60, 1.15)
+		_:
+			return
+	hp = max_hp
+	for m in _meshes:
+		if not is_instance_valid(m):
+			continue
+		var mi := m as MeshInstance3D
+		var base_mat: Material = mi.material_override
+		if base_mat == null and mi.mesh != null and mi.mesh.get_surface_count() > 0:
+			base_mat = mi.mesh.surface_get_material(0)
+		if base_mat is StandardMaterial3D:
+			var dup := (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+			dup.albedo_color = dup.albedo_color * tint
+			mi.material_override = dup
+	if bar != null and bar.material_override is StandardMaterial3D:
+		(bar.material_override as StandardMaterial3D).albedo_color = \
+			Color(0.95, 0.45, 0.08) if kind == "elite" else \
+			(Color(0.25, 0.75, 0.35) if kind == "archer" else Color(0.65, 0.35, 0.95))
+	if bar != null:
+		bar.position.y = 2.45 if kind == "elite" else 2.0
+	configure_rank(rank)
+
+## 远程变体 AI：保持距离放风筝；弓手射箭（投射物），祭司治疗友军（无伤者则放弱法弹）。
+func _ranged_ai(offset: Vector3, distance: float, delta: float) -> void:
+	var fx = stage.get("fx") if stage != null else null
+	if break_t > 0 or stun_t > 0 or state == "hurt":
+		velocity.x = move_toward(velocity.x, 0, move_speed * 4 * delta)
+		velocity.z = move_toward(velocity.z, 0, move_speed * 4 * delta)
+		return
+	var want := 8.5 if kind == "archer" else 7.0
+	if state == "cast":
+		velocity.x = 0.0
+		velocity.z = 0.0
+		var fire_at := 30 if kind == "archer" else 54
+		var dur := 40 if kind == "archer" else 66
+		if state_t == fire_at:
+			if kind == "archer":
+				_fire_projectile(14.0, dmg, Color(1.0, 0.85, 0.55))
+			else:
+				_priest_cast(fx)
+		if state_t >= dur:
+			state = "idle"
+			state_t = 0
+			cd = 150 if kind == "archer" else 360
+			token_hold_t = 20
+		return
+	var dir := offset.normalized() if distance > 0.01 else Vector3.FORWARD
+	if distance < want - 1.5:
+		state = "walk"
+		velocity.x = -dir.x * move_speed
+		velocity.z = -dir.z * move_speed
+	elif distance > want + 1.5:
+		state = "walk"
+		velocity.x = dir.x * move_speed
+		velocity.z = dir.z * move_speed
+	else:
+		state = "circle"
+		_circle_move(offset, distance, delta)
+	if cd == 0 and distance <= 11.5:
+		var token_ok: bool = stage == null or not stage.has_method("request_attack_token") \
+			or stage.request_attack_token(self)
+		if token_ok:
+			token_held = true
+			state = "cast"
+			state_t = 0
+			if fx != null:
+				fx.spawn_windup_glow(global_position + Vector3.UP * 1.6,
+					Color(1.0, 0.65, 0.25, 1.0) if kind == "archer" else Color(0.7, 0.45, 1.0, 1.0),
+					0.5 if kind == "archer" else 0.9)
+
+func _fire_projectile(speed: float, damage: int, tint: Color) -> void:
+	if not is_instance_valid(player):
+		return
+	var from := global_position + Vector3.UP * 1.45
+	var to := player.global_position + Vector3.UP * 1.1
+	var vel := (to - from).normalized() * speed
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.05, 0.05, 0.55)
+	mi.mesh = bm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = tint
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	stage.add_child(mi)
+	mi.global_position = from
+	mi.look_at(from + vel, Vector3.UP)
+	_projectiles.append({"node": mi, "vel": vel, "dmg": damage, "t": 0.0})
+
+func _priest_cast(fx) -> void:
+	var healed := false
+	if stage != null:
+		for e in stage.get("enemies"):
+			if is_instance_valid(e) and e != self and e.hp > 0 and e.hp < e.max_hp \
+					and String(e.get("rank")) != "boss" \
+					and global_position.distance_to(e.global_position) <= 9.0:
+				e.hp = mini(e.max_hp, e.hp + 22)
+				e._update_hp_bar()
+				healed = true
+				if fx != null:
+					fx.spawn_ring(e.global_position + Vector3.UP * 1.2, 0.4, 1.1,
+						Color(0.65, 0.95, 0.65, 0.9), 1.8, 0.4)
+	if not healed:
+		_fire_projectile(9.0, dmg, Color(0.75, 0.55, 1.0))
+
+func _update_projectiles(delta: float) -> void:
+	for p in _projectiles.duplicate():
+		p.t += delta
+		var node: MeshInstance3D = p.node
+		if not is_instance_valid(node) or p.t > 2.5:
+			if is_instance_valid(node):
+				node.queue_free()
+			_projectiles.erase(p)
+			continue
+		node.global_position += p.vel * delta
+		if is_instance_valid(player) and player.hp > 0 \
+				and node.global_position.distance_to(player.global_position + Vector3.UP * 1.0) <= 0.65:
+			var dir: Vector3 = p.vel
+			dir.y = 0.0
+			player.take_hit(dir.normalized(), int(p.dmg), false,
+				{"unblockable": false, "heavy": false, "chip": 0})
+			node.queue_free()
+			_projectiles.erase(p)
+
 func configure_rank(new_rank: String, hp_override := -1) -> void:
 	rank = new_rank
 	if hp_override > 0:
@@ -607,6 +765,7 @@ func _physics_process(delta: float) -> void:
 		return
 	if stage.verify_mode:
 		return
+	_update_projectiles(delta)
 	if is_flying:
 		_fly_ai(delta)
 	else:
@@ -621,7 +780,9 @@ func _ground_ai(delta: float) -> void:
 	var distance := offset.length()
 	if distance > 0.05:
 		visual.rotation.y = lerp_angle(visual.rotation.y, atan2(offset.x, offset.z), minf(8 * delta, 1))
-	if _boss_anim:
+	if kind in ["archer", "priest"] and not _boss_anim:
+		_ranged_ai(offset, distance, delta)
+	elif _boss_anim:
 		_boss_ai(offset, distance, delta)
 	elif break_t > 0 or stun_t > 0 or state == "hurt":
 		velocity.x = move_toward(velocity.x, 0, MOVE_SPEED * 4 * delta)
@@ -644,8 +805,8 @@ func _ground_ai(delta: float) -> void:
 			elif distance > HIT_RANGE and (token_available or distance > CombatConfig.num("attack_tokens", "circle_max_radius_m", 5.0)):
 				state = "walk"
 				if distance > 0.01:
-					velocity.x = offset.normalized().x * MOVE_SPEED
-					velocity.z = offset.normalized().z * MOVE_SPEED
+					velocity.x = offset.normalized().x * move_speed
+					velocity.z = offset.normalized().z * move_speed
 			elif cd == 0 and not token_available:
 				state = "circle"
 			else:
@@ -669,8 +830,8 @@ func _ground_ai(delta: float) -> void:
 			if state_t == WINDUP and not struck:
 				struck = true
 				if distance <= HIT_RANGE and visual.basis.z.dot(offset.normalized()) >= cos(deg_to_rad(70)):
-					var result: String = player.take_hit(visual.basis.z, 8, self, {
-						"unblockable": false, "heavy": false, "chip": 0})
+					var result: String = player.take_hit(visual.basis.z, dmg, self, {
+						"unblockable": false, "heavy": kind == "elite", "chip": 2 if kind == "elite" else 0})
 					if result == "hit":
 						freeze_t = maxi(freeze_t, 3)
 						_shake(visual.basis.z, 0.03, 3)

@@ -1622,14 +1622,6 @@ func _sample_trail() -> void:
 	if _trail_hist.size() > 0 and tip.distance_to(_trail_hist[0][1]) > CombatConfig.num("blade_trail", "jump_break_m", 0.85):
 		_trail_hist.clear()
 	_trail_hist.push_front([base, tip, 0.0])
-	# 电弧风格保留：挥砍中周期性在刃中点缠一圈小电弧。
-	_trail_arc_t -= 1.0 / 60.0
-	if _trail_arc_t <= 0.0:
-		_trail_arc_t = CombatConfig.num("blade_trail", "arc_interval_sec", 0.07)
-		var fx = stage.get("fx") if stage != null else null
-		if fx != null and fx.has_method("spawn_arc_wrap"):
-			fx.spawn_arc_wrap((base + tip) * 0.5,
-				CombatConfig.num("blade_trail", "arc_radius_m", 0.55), 0.22)
 
 func _update_trail(delta: float) -> void:
 	if _trail == null:
@@ -1645,7 +1637,7 @@ func _update_trail(delta: float) -> void:
 	if _trail_hist.size() < 2:
 		return
 	var peak := CombatConfig.num("blade_trail", "peak_alpha", 0.85)
-	# 双层带：外层电蓝宽带（刃根外扩）+ 内层白芯，同一历史轨迹。
+	# 双层带：外层素银灰宽带（刃根外扩）+ 内层白芯，同一历史轨迹（Quinn 令去雷电，素色）。
 	for layer in 2:
 		im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 		for i in _trail_hist.size():
@@ -1658,14 +1650,14 @@ func _update_trail(delta: float) -> void:
 				# 外层：沿刃向两端各外扩 12%，电蓝、低 alpha
 				var dir := (tip_p - base_p)
 				var ext := dir * 0.12
-				im.surface_set_color(Color(0.30, 0.62, 1.0, peak * 0.38 * fade))
+				im.surface_set_color(Color(0.72, 0.78, 0.88, peak * 0.30 * fade))
 				im.surface_add_vertex(base_p - ext)
-				im.surface_set_color(Color(0.45, 0.80, 1.0, peak * 0.55 * fade))
+				im.surface_set_color(Color(0.85, 0.88, 0.95, peak * 0.45 * fade))
 				im.surface_add_vertex(tip_p + ext)
 			else:
 				# 内层白芯：刃根 35%→刃尖，贴剑身亮线
 				var core_base := base_p.lerp(tip_p, 0.35)
-				im.surface_set_color(Color(0.75, 0.92, 1.0, peak * 0.55 * fade))
+				im.surface_set_color(Color(0.92, 0.94, 0.97, peak * 0.55 * fade))
 				im.surface_add_vertex(core_base)
 				im.surface_set_color(Color(1.0, 1.0, 1.0, peak * fade))
 				im.surface_add_vertex(tip_p)

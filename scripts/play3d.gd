@@ -11,6 +11,12 @@ const HERO_MODEL := "res://art/models/knight_cc0.glb"
 const FIELD_SCENE := "res://scenes/field_v5.tscn"
 const LAYOUT_PATH := "res://data/field_v5_layout.json"
 const WAVE_COUNTS := [3, 4, 5]
+# 波次构成（2026-12-22 接入变体）：精英/弓手/祭司模型暂腐骨兵换色缩放占位
+const WAVE_KINDS := [
+	["grunt", "grunt", "grunt"],
+	["grunt", "grunt", "archer", "priest"],
+	["boss", "elite", "archer", "grunt", "grunt"],
+]
 const WAVE_ZONE_IDS := ["mob1", "mob2", "boss"]
 const ZONE_NAMES := {
 	"spawn": "出生点",
@@ -252,7 +258,8 @@ func _start_wave(n: int) -> void:
 		var enemy := Enemy3D.new()
 		enemy.position = Vector3(ex, _ground_y(ex, ez) + 0.05, ez)
 		add_child(enemy)
-		enemy.setup(self, fighter, false, n == 3 and i == 0)
+		var ekind: String = WAVE_KINDS[n - 1][i]
+		enemy.setup(self, fighter, false, ekind == "boss", ekind)
 		# 休眠待命：玩家进入战斗区范围前不追人（动画仍播 idle）。
 		enemy.set_physics_process(false)
 		enemies.append(enemy)
@@ -268,7 +275,7 @@ func _start_wave(n: int) -> void:
 	phase = "fighting"
 	phase_t = 0.0
 	_result.text = ""
-	print("PLAY wave ", n, " start count=", count, " zone=", zone_id)
+	print("PLAY wave ", n, " start count=", count, " zone=", zone_id, " kinds=", WAVE_KINDS[n - 1])
 
 func _activate_wave() -> void:
 	_wave_active = true
@@ -330,7 +337,7 @@ func _physics_process(delta: float) -> void:
 
 
 # ---------------------------------------------------------------------------
-# 雷击大招（觉醒技，F 键）：锁定最近敌人落雷，无目标时劈主角前方。
+# 觉醒大招（F 键，Quinn 令去雷电视觉后为冲击波）：锁定最近敌人落点，无目标时打主角前方。
 # 节奏/数值读 data/combat_frames.json 的 ult 段（A4.1 大招 0.40/0.12/0.80），
 # 伤害在爆发帧由 fx 回调结算；冻结帧数据不动。
 # ---------------------------------------------------------------------------
