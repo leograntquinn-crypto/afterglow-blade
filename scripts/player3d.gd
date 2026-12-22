@@ -249,6 +249,9 @@ const SWORD_ROT_DEG := Vector3(0.0, 0.0, 0.0)
 const SWORD_POS := Vector3(0.0, 0.0, 0.0)
 
 func _attach_sword(model: Node) -> void:
+	# Quinn 2026-12-22: 角色暂不带武器，武器之后额外生成；weapon_mount.enabled=true 恢复
+	if not bool(CombatConfig.section("weapon_mount").get("enabled", true)):
+		return
 	if not ResourceLoader.exists(SWORD_MODEL):
 		return
 	var skels := model.find_children("*", "Skeleton3D", true, false)
