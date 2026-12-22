@@ -888,6 +888,10 @@ func _counter_hit(dmg: int, heavy: bool, kind: String) -> void:
 		return
 	if offset.length() > 0.001:
 		visual.rotation.y = atan2(offset.x, offset.z)
+	var fx2 = stage.get("fx") if stage != null else null
+	if fx2 != null and fx2.has_method("spawn_arc_wrap"):
+		fx2.spawn_arc_wrap(counter_target.global_position + Vector3.UP * 1.0,
+			1.1 if kind == "execute" else 0.85, 0.5 if kind == "execute" else 0.35)
 	counter_target.take_hit(dmg, forward(), heavy, {
 		"kind": kind,
 		"force_stun_frames": CombatConfig.integer("poise", "counter_stun_frames", 50),

@@ -239,6 +239,92 @@ def ember():
     save("ember.png", rgba)
 
 
+# ---------------------------------------------------------------- 雷击烟柱
+# 竖版烟团：fbm 团块 + 柱形包络（下窄上宽）+ 噪声侵蚀边缘，
+# 颜色在深紫与电蓝之间按噪声混合（参考图紫蓝烟柱）。
+def lightning_smoke():
+    w, h = 256, 512
+    x, y = grid(w, h)  # y=0 顶
+    billow = fbm(w, h, octaves=6, base=3, seed=101)
+    billow2 = fbm(w, h, octaves=5, base=6, seed=102)
+    # 柱包络：底部窄、向上扩散，中心线随高度蛇形偏移
+    center = 0.5 + 0.10 * np.sin(y * 5.2 + 0.7) + 0.05 * np.sin(y * 11.0)
+    half_w = 0.16 + 0.30 * (1 - y) ** 1.3
+    dist = np.abs(x - center) / np.maximum(half_w, 0.01)
+    envelope = np.clip(1 - dist, 0, 1) ** 1.5
+    # 上下端羽化（底端扎根、顶端消散）
+    vfade = np.clip(y / 0.10, 0, 1) ** 0.7 * np.clip((1 - y) / 0.16, 0, 1) ** 0.5
+    body = envelope * vfade
+    ero = np.clip((billow * 0.65 + billow2 * 0.35 - 0.30) / 0.45, 0, 1)
+    alpha = body * (0.45 + 0.85 * ero) * (0.85 + 0.75 * billow2)
+    # 颜色：深紫 (0.30,0.22,0.85) ↔ 电蓝 (0.45,0.75,1.0)，亮部偏青白
+    mixv = np.clip(billow * 1.15 - 0.08, 0, 1)
+    cr = 0.22 + 0.18 * mixv
+    cg = 0.14 + 0.52 * mixv
+    cb = 0.78 + 0.22 * mixv
+    hot = np.exp(-(dist / 0.35) ** 2) * (1 - y) ** 1.5
+    cr += 0.35 * hot
+    cg += 0.30 * hot
+    rgba = np.dstack([np.clip(cr, 0, 1) * 255, np.clip(cg, 0, 1) * 255,
+                      np.clip(cb, 0, 1) * 255, np.clip(alpha, 0, 1) * 255])
+    save("lightning_smoke.png", rgba)
+
+
+# ---------------------------------------------------------------- 地面放射电裂纹
+# 中心放射多级分叉折线：宽辉光层（模糊）+ 细亮芯层 + 末梢丝线，
+# 颜色蓝紫外晕、白蓝芯（参考图落点放射电裂纹）。
+def ground_crack():
+    from PIL import ImageDraw
+    s = 1024
+    r = np.random.default_rng(20261223)
+    glow = Image.new("L", (s, s), 0)
+    core = Image.new("L", (s, s), 0)
+    dg, dc = ImageDraw.Draw(glow), ImageDraw.Draw(core)
+    cx = cy = s / 2
+
+    def branch(x0, y0, ang, length, width, depth):
+        # 折线推进：方向随机抖动，逐段收细
+        pts = [(x0, y0)]
+        x, y, a = x0, y0, ang
+        steps = max(3, int(length / 26))
+        for i in range(steps):
+            a += r.normal(0, 0.30)
+            seg = length / steps * r.uniform(0.7, 1.3)
+            x += np.cos(a) * seg
+            y += np.sin(a) * seg
+            pts.append((x, y))
+            # 中途分叉
+            if depth < 3 and r.random() < 0.42:
+                branch(x, y, a + r.choice([-1, 1]) * r.uniform(0.45, 1.05),
+                       length * r.uniform(0.30, 0.55), max(1.0, width * 0.55), depth + 1)
+        for i in range(len(pts) - 1):
+            wseg = max(1.0, width * (1 - 0.75 * i / max(1, len(pts) - 1)))
+            dg.line([pts[i], pts[i + 1]], fill=int(150 * (0.55 ** depth)), width=int(wseg * 5))
+            dc.line([pts[i], pts[i + 1]], fill=int(255 * (0.72 ** depth)), width=max(1, int(wseg)))
+
+    for i in range(26):
+        ang = (i / 26) * 2 * np.pi + r.normal(0, 0.10)
+        branch(cx, cy, ang, r.uniform(300, 485), r.uniform(2.6, 4.2), 0)
+    for i in range(14):  # 短密内圈裂纹
+        ang = r.uniform(0, 2 * np.pi)
+        branch(cx, cy, ang, r.uniform(90, 210), r.uniform(1.6, 2.6), 1)
+    glow = glow.filter(ImageFilter.GaussianBlur(9))
+    core = core.filter(ImageFilter.GaussianBlur(1.1))
+    g = np.asarray(glow, float) / 255
+    c = np.asarray(core, float) / 255
+    x, y = grid(s, s)
+    d = np.sqrt((x - 0.5) ** 2 + (y - 0.5) ** 2) * 2
+    center_hot = np.exp(-(d / 0.16) ** 2)
+    alpha = np.clip(g * 0.85 + c + center_hot * 0.9, 0, 1)
+    # 颜色：外晕蓝紫，芯白蓝，中心近白
+    cr = 0.42 * g + 0.82 * c + 0.55 * center_hot
+    cg = 0.38 * g + 0.90 * c + 0.50 * center_hot
+    cb = 1.00 * g + 1.00 * c + 0.45 * center_hot
+    rgba = np.dstack([np.clip(cr, 0, 1) * 255, np.clip(cg, 0, 1) * 255,
+                      np.clip(cb, 0, 1) * 255, alpha * 255])
+    save("ground_crack.png", rgba)
+
+
 if __name__ == "__main__":
     slash_arc()
     noise_tile()
@@ -250,4 +336,6 @@ if __name__ == "__main__":
     flame()
     glow_halo()
     ember()
+    lightning_smoke()
+    ground_crack()
     print("done ->", os.path.abspath(ROOT))

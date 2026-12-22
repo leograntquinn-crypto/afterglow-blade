@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="VfxSpec" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/vfx_spec.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+charge = 0.4
+burst = 0.12
+residual = 0.8
+peak = 3.0
+tint = Color(0.75, 0.88, 1, 1)
+radius = 3.2
+tilt_deg = 0.0

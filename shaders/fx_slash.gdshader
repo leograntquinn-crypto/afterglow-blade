@@ -21,6 +21,15 @@ void fragment() {
 	float n = texture(noise_tex, vec2(UV.x * 2.0 - sweep * 0.8, UV.y * 0.8)).r;
 	float erode = smoothstep(erode_amt, erode_amt + 0.28, n + 0.25);
 	float intensity = base.a * trail * erode * alpha_mul;
-	ALBEDO = base.rgb * tint.rgb * peak * intensity;
-	ALPHA = intensity * tint.a;
+	// 电气风：沿弧长窜动的细电弧丝线（高频噪声阈值），头部附近最密，
+	// 蓝白亮芯叠在刀光上，挥砍带电弧拖尾。
+	float fil_n = texture(noise_tex, vec2(UV.x * 5.0 - sweep * 4.0, UV.y * 2.5)).g;
+	float fil_n2 = texture(noise_tex, vec2(UV.x * 11.0 - sweep * 7.0, UV.y * 4.0 + 0.37)).b;
+	float filaments = smoothstep(0.68, 0.92, fil_n) * 0.8
+		+ smoothstep(0.74, 0.95, fil_n2) * 0.6;
+	float head_near = smoothstep(head - 0.85, head, UV.x);
+	float arc = filaments * head_near * trail * erode * alpha_mul;
+	vec3 arc_col = mix(tint.rgb, vec3(0.85, 0.93, 1.0), 0.75);
+	ALBEDO = base.rgb * tint.rgb * peak * intensity + arc_col * peak * arc * 0.9;
+	ALPHA = clamp(intensity + arc * 0.8, 0.0, 1.0) * tint.a;
 }

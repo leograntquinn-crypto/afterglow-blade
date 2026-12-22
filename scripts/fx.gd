@@ -15,15 +15,20 @@ const SNOW_TEX := preload("res://art/fx/snow_puff.png")
 const FLAME_TEX := preload("res://art/fx/flame.png")
 const GLOW_TEX := preload("res://art/fx/glow_halo.png")
 const EMBER_TEX := preload("res://art/fx/ember.png")
+const SMOKE_TEX := preload("res://art/fx/lightning_smoke.png")
+const CRACK_TEX := preload("res://art/fx/ground_crack.png")
 const SLASH_SHADER := preload("res://shaders/fx_slash.gdshader")
 const INK_SHADER := preload("res://shaders/fx_slash_ink.gdshader")
 const FLAME_SHADER := preload("res://shaders/fx_flame.gdshader")
 const BILLBOARD_SHADER := preload("res://shaders/fx_billboard.gdshader")
 const TELEGRAPH_SHADER := preload("res://shaders/fx_telegraph.gdshader")
+const LIGHTNING_SHADER := preload("res://shaders/fx_lightning.gdshader")
+const CRACK_SHADER := preload("res://shaders/fx_ground_crack.gdshader")
 const SPEC_NORMAL := preload("res://data/fx/slash_normal.tres")
 const SPEC_NORMAL2 := preload("res://data/fx/slash_normal2.tres")
 const SPEC_HEAVY := preload("res://data/fx/slash_heavy.tres")
 const SPEC_GRUNT := preload("res://data/fx/slash_grunt.tres")
+const SPEC_ULT := preload("res://data/fx/lightning_ult.tres")
 
 var _slash_mesh: ArrayMesh
 var _quad_mesh: QuadMesh
@@ -32,6 +37,9 @@ var _billboard_pool: Array = [] # 冲击环 + 蓄力光晕共用（换贴图）
 var _spark_pool: Array = []
 var _soul_pool: Array = []
 var _telegraph_pool: Array = []
+var _lightning_pool: Array = []
+var _arc_pool: Array = []
+var _ember_pool: Array = []
 var _telegraph_mesh: ArrayMesh
 var _active: Array = []
 var _glows: Array = [] # 篝火/灯笼常驻光晕呼吸
@@ -54,6 +62,12 @@ func _ready() -> void:
 	_telegraph_mesh = _build_telegraph_mesh()
 	for i in 6:
 		_telegraph_pool.append(_make_telegraph_slot())
+	for i in 2:
+		_lightning_pool.append(_make_lightning_slot())
+	for i in 4:
+		_arc_pool.append(_make_arc_slot())
+	for i in 6:
+		_ember_pool.append(_make_ember_slot())
 
 # ---------------------------------------------------------------- 网格/槽位
 
@@ -168,14 +182,14 @@ func _make_spark_slot() -> GPUParticles3D:
 	pm.particle_flag_align_y = true
 	var ramp := Gradient.new()
 	ramp.set_color(0, Color(1, 1, 1, 1))
-	ramp.set_color(1, Color(1, 0.55, 0.2, 0))
+	ramp.set_color(1, Color(0.40, 0.62, 1, 0))
 	var ramp_tex := GradientTexture1D.new()
 	ramp_tex.gradient = ramp
 	pm.color_ramp = ramp_tex
 	p.process_material = pm
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.045, 0.30)
-	quad.material = _particle_material(SPARK_TEX, true, Color(2.5, 1.85, 1.05, 1))
+	quad.material = _particle_material(SPARK_TEX, true, Color(1.55, 2.05, 2.5, 1))
 	p.draw_pass_1 = quad
 	p.emitting = false
 	add_child(p)
@@ -200,11 +214,12 @@ func _make_soul_slot() -> Dictionary:
 	wisp.damping_max = 0.9
 	wisp.scale_amount_min = 0.55
 	wisp.scale_amount_max = 1.0
-	wisp.color_ramp = _fade_ramp(Color(1, 1, 1, 0.95), Color(0.5, 0.8, 1, 0))
+	wisp.color_ramp = _fade_ramp(Color(1, 1, 1, 0.95), Color(0.55, 0.45, 1, 0))
 	var wq := QuadMesh.new()
 	wq.size = Vector2(0.34, 0.68)
-	wq.material = _particle_material(WISP_TEX, true, Color(1.05, 1.4, 1.75, 1))
+	wq.material = _particle_material(WISP_TEX, true, Color(0.85, 1.15, 2.1, 1))
 	wisp.mesh = wq
+	wisp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	wisp.emitting = false
 	add_child(wisp)
 	var ash := CPUParticles3D.new()
@@ -233,6 +248,7 @@ func _make_soul_slot() -> Dictionary:
 	aq.size = Vector2(0.11, 0.11)
 	aq.material = _particle_material(ASH_TEX, false, Color(1, 1, 1, 1))
 	ash.mesh = aq
+	ash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ash.emitting = false
 	add_child(ash)
 	return {"wisp": wisp, "ash": ash, "busy_until": 0.0}
@@ -324,6 +340,44 @@ func _make_telegraph_slot() -> Dictionary:
 	add_child(inst)
 	return {"node": inst, "mat": m, "busy": false}
 
+
+func _make_ember_slot() -> CPUParticles3D:
+	# 命中橙色余烬点缀（电气风配色：蓝白为主、橙点缀）
+	var p := CPUParticles3D.new()
+	p.amount = 10
+	p.lifetime = 0.7
+	p.one_shot = true
+	p.explosiveness = 0.92
+	p.local_coords = false
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.08
+	p.direction = Vector3.UP
+	p.spread = 68.0
+	p.gravity = Vector3(0, -5.0, 0)
+	p.initial_velocity_min = 1.6
+	p.initial_velocity_max = 4.2
+	p.damping_min = 0.8
+	p.damping_max = 1.6
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.2
+	p.color_ramp = _fade_ramp(Color(1, 1, 1, 1), Color(1, 0.32, 0.05, 0))
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.075, 0.075)
+	quad.material = _particle_material(EMBER_TEX, true, Color(2.3, 1.25, 0.45, 1))
+	p.mesh = quad
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.emitting = false
+	add_child(p)
+	return p
+
+func _spawn_ember_accent(pos: Vector3, count: int) -> void:
+	for p in _ember_pool:
+		if not p.emitting:
+			p.amount = count
+			p.global_position = pos
+			p.restart()
+			return
+
 ## 命中火花（D7 位置由调用方算好）+ 小冲击环。
 func spawn_hit(pos: Vector3, tangent_dir: Vector3, heavy: bool) -> void:
 	for p in _spark_pool:
@@ -336,7 +390,10 @@ func spawn_hit(pos: Vector3, tangent_dir: Vector3, heavy: bool) -> void:
 			p.restart()
 			break
 	spawn_ring(pos, 0.55 if heavy else 0.38, 1.15 if heavy else 0.85,
-		Color(1.0, 0.72, 0.38, 0.9), 2.4 if heavy else 2.0, 0.22)
+		Color(0.62, 0.82, 1.0, 0.9), 2.4 if heavy else 2.0, 0.22)
+	# 电气风：接触帧电弧爆裂 + 橙色余烬点缀（参考图配色）
+	spawn_arc_wrap(pos, 0.85 if heavy else 0.65, 0.34 if heavy else 0.26)
+	_spawn_ember_accent(pos, 10 if heavy else 7)
 
 ## 格挡火花：沿用手绘火花贴图与固定池，峰值遵守 A4.6。
 func spawn_block(pos: Vector3, tangent_dir: Vector3, heavy: bool) -> void:
@@ -362,7 +419,8 @@ func spawn_parry(pos: Vector3, tangent_dir: Vector3) -> void:
 				p.look_at(look, Vector3.UP)
 			p.restart()
 			break
-	spawn_ring(pos, 0.42, 1.05, Color(1.0, 0.82, 0.35, 0.95), 2.5, 0.24)
+	spawn_ring(pos, 0.42, 1.05, Color(0.80, 0.90, 1.0, 0.95), 2.5, 0.24)
+	spawn_arc_wrap(pos, 1.0, 0.45)
 
 func spawn_ring(pos: Vector3, s0: float, s1: float, tint: Color, peak: float, dur: float) -> void:
 	var slot := _free_billboard()
@@ -402,6 +460,7 @@ func spawn_soul_dissolve(pos: Vector3) -> void:
 			s.ash.global_position = pos + Vector3.UP * 0.85
 			s.wisp.restart()
 			s.ash.restart()
+			spawn_arc_wrap(pos + Vector3.UP * 0.9, 1.05, 0.65)
 			return
 
 ## 雪地脚步尘：挂在角色脚下，调用方按速度开关 emitting / amount_ratio。
@@ -501,6 +560,376 @@ func _add_glow(parent: Node3D, at: Vector3, size: float, alpha: float) -> void:
 	parent.add_child(inst)
 	_glows.append({"mat": m, "alpha": alpha, "phase": _rng.randf() * TAU})
 
+# ---------------------------------------------------------------- 雷击大招
+# 参考图风格：蓝白主闪电从天劈落 + 多级分叉电弧 + 紫蓝烟柱 +
+# 落点地面放射电裂纹 + 橙火花点缀 + HDR 亮芯（A4.6 大招 peak 3.0）。
+# 节奏走 SPEC_ULT（A4.1 大招 0.40/0.12/0.80）：前摇预警圈+聚集电弧，
+# 爆发落雷最亮并结算伤害（on_strike 回调），残留电弧衰减+裂纹扩散。
+
+func _lightning_material(tint: Color, peak: float, core_width: float) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = LIGHTNING_SHADER
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("peak", peak)
+	m.set_shader_parameter("core_width", core_width)
+	m.set_shader_parameter("alpha_mul", 0.0)
+	return m
+
+func _bolt_mi(parent: Node3D, mat: ShaderMaterial) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
+	parent.add_child(mi)
+	return mi
+
+func _flat_quad(parent: Node3D, tex: Texture2D, tint: Color, peak: float, y: float) -> Dictionary:
+	var mi := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE
+	quad.orientation = PlaneMesh.FACE_Y
+	mi.mesh = quad
+	mi.position.y = y
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var m := ShaderMaterial.new()
+	m.shader = CRACK_SHADER
+	m.set_shader_parameter("tex", tex)
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("peak", peak)
+	m.set_shader_parameter("alpha_mul", 0.0)
+	m.set_shader_parameter("reveal", 0.0)
+	mi.material_override = m
+	mi.visible = false
+	parent.add_child(mi)
+	return {"node": mi, "mat": m}
+
+func _burst_particles(parent: Node3D, amount: int, lifetime: float, tex: Texture2D,
+		hdr: Color, quad_size: Vector2, vel_min: float, vel_max: float,
+		gravity: Vector3, ramp: Gradient, y: float) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.amount = amount
+	p.lifetime = lifetime
+	p.one_shot = true
+	p.explosiveness = 0.94
+	p.local_coords = false
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.35
+	p.direction = Vector3.UP
+	p.spread = 72.0
+	p.gravity = gravity
+	p.initial_velocity_min = vel_min
+	p.initial_velocity_max = vel_max
+	p.damping_min = 0.6
+	p.damping_max = 1.8
+	p.angle_min = -180.0
+	p.angle_max = 180.0
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.4
+	p.color_ramp = ramp
+	var quad := QuadMesh.new()
+	quad.size = quad_size
+	quad.material = _particle_material(tex, true, hdr)
+	p.mesh = quad
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.position.y = y
+	p.emitting = false
+	parent.add_child(p)
+	return p
+
+func _make_lightning_slot() -> Dictionary:
+	var root := Node3D.new()
+	root.visible = false
+	add_child(root)
+	var main_mat := _lightning_material(Color(0.45, 0.72, 1.0, 1.0), SPEC_ULT.peak, 0.20)
+	var glow_mat := _lightning_material(Color(0.28, 0.48, 1.0, 1.0), 1.6, 0.55)
+	var branch_mat := _lightning_material(Color(0.42, 0.66, 1.0, 1.0), 2.6, 0.28)
+	var smoke := CPUParticles3D.new()
+	smoke.amount = 16
+	smoke.lifetime = 1.25
+	smoke.one_shot = true
+	smoke.explosiveness = 0.55
+	smoke.local_coords = false
+	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	smoke.emission_sphere_radius = 0.55
+	smoke.direction = Vector3.UP
+	smoke.spread = 20.0
+	smoke.gravity = Vector3(0.25, 1.15, 0.0)
+	smoke.initial_velocity_min = 2.0
+	smoke.initial_velocity_max = 3.8
+	smoke.damping_min = 0.5
+	smoke.damping_max = 1.1
+	smoke.angle_min = -180.0
+	smoke.angle_max = 180.0
+	smoke.angular_velocity_min = -55.0
+	smoke.angular_velocity_max = 55.0
+	smoke.scale_amount_min = 0.9
+	smoke.scale_amount_max = 1.45
+	smoke.color_ramp = _fade_ramp(Color(1, 1, 1, 0.34), Color(0.55, 0.45, 1, 0))
+	var sq := QuadMesh.new()
+	sq.size = Vector2(1.25, 2.1)
+	sq.material = _particle_material(SMOKE_TEX, true, Color(0.20, 0.36, 1.05, 1))
+	smoke.mesh = sq
+	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	smoke.position.y = 0.7
+	smoke.emitting = false
+	root.add_child(smoke)
+	var embers := _burst_particles(root, 48, 0.85, EMBER_TEX,
+		Color(2.3, 1.25, 0.45, 1), Vector2(0.09, 0.09), 3.0, 7.5,
+		Vector3(0, -6.5, 0), _fade_ramp(Color(1, 1, 1, 1), Color(1, 0.32, 0.05, 0)), 0.25)
+	var sparks := _burst_particles(root, 34, 0.55, SPARK_TEX,
+		Color(1.5, 2.0, 2.5, 1), Vector2(0.05, 0.42), 4.0, 8.5,
+		Vector3(0, -4.0, 0), _fade_ramp(Color(1, 1, 1, 1), Color(0.45, 0.65, 1, 0)), 0.35)
+	var warn := _flat_quad(root, RING_TEX, Color(0.48, 0.32, 1.0, 1.0), 1.6, 0.06)
+	var crack := _flat_quad(root, CRACK_TEX, Color(0.50, 0.62, 1.0, 1.0), 2.6, 0.10)
+	var light := OmniLight3D.new()
+	light.position.y = 2.2
+	light.light_color = Color(0.65, 0.80, 1.0)
+	light.light_energy = 0.0
+	light.omni_range = 13.0
+	light.light_volumetric_fog_energy = 2.5
+	root.add_child(light)
+	return {
+		"root": root, "busy": false,
+		"main_mi": _bolt_mi(root, main_mat), "main_mat": main_mat,
+		"glow_mi": _bolt_mi(root, glow_mat), "glow_mat": glow_mat,
+		"branch_mi": _bolt_mi(root, branch_mat), "branch_mat": branch_mat,
+		"smoke": smoke, "embers": embers, "sparks": sparks,
+		"warn": warn, "crack": crack, "light": light,
+	}
+
+func _make_arc_slot() -> Dictionary:
+	var root := Node3D.new()
+	root.visible = false
+	add_child(root)
+	var mat := _lightning_material(Color(0.45, 0.70, 1.0, 1.0), 2.4, 0.30)
+	return {"root": root, "busy": false, "mi": _bolt_mi(root, mat), "mat": mat}
+
+## 中点位移分形折线：a→b，rough 为首层横向偏移量（米）。
+func _bolt_points(a: Vector3, b: Vector3, rough: float, iters: int) -> PackedVector3Array:
+	var pts := PackedVector3Array([a, b])
+	var r := rough
+	for _i in iters:
+		var next := PackedVector3Array()
+		for j in pts.size() - 1:
+			var p0 := pts[j]
+			var p1 := pts[j + 1]
+			next.append(p0)
+			var mid := (p0 + p1) * 0.5
+			var dir := (p1 - p0).normalized()
+			var side := dir.cross(Vector3.RIGHT)
+			if side.length_squared() < 0.01:
+				side = dir.cross(Vector3.FORWARD)
+			side = side.normalized()
+			var side2 := dir.cross(side).normalized()
+			mid += side * _rng.randf_range(-r, r) + side2 * _rng.randf_range(-r, r)
+			next.append(mid)
+		next.append(pts[pts.size() - 1])
+		pts = next
+		r *= 0.52
+	return pts
+
+## 折线集 → 交叉带状网格（两组侧向提示，任意镜头角度可读）。
+## lines: Array[PackedVector3Array]（局部坐标），widths: Array[float]。
+func _ribbon_mesh(lines: Array, widths: Array) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var hints := [Vector3.RIGHT, Vector3.FORWARD]
+	for li in lines.size():
+		var pts: PackedVector3Array = lines[li]
+		var width: float = widths[li]
+		for hint in hints:
+			var base := verts.size()
+			for i in pts.size():
+				var dir: Vector3
+				if i == 0:
+					dir = (pts[1] - pts[0]).normalized()
+				elif i == pts.size() - 1:
+					dir = (pts[i] - pts[i - 1]).normalized()
+				else:
+					dir = (pts[i + 1] - pts[i - 1]).normalized()
+				var side := dir.cross(hint)
+				if side.length_squared() < 0.001:
+					side = dir.cross(Vector3.UP)
+				side = side.normalized()
+				var taper := sin(PI * clampf(float(i) / maxf(1.0, pts.size() - 1), 0.02, 0.98))
+				var half := width * 0.5 * (0.35 + 0.65 * taper)
+				verts.append(pts[i] - side * half)
+				verts.append(pts[i] + side * half)
+				var v := float(i) / maxf(1.0, pts.size() - 1)
+				uvs.append(Vector2(0, v))
+				uvs.append(Vector2(1, v))
+			for i in pts.size() - 1:
+				var a0 := base + i * 2
+				idx.append_array([a0, a0 + 1, a0 + 2, a0 + 1, a0 + 3, a0 + 2])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+## 生成一帧雷击几何：主干 + 多级分叉（局部坐标，落点为原点）。
+func _regen_lightning(slot: Dictionary, strength: float) -> void:
+	var top := Vector3(_rng.randf_range(-1.6, 1.6), 15.0, _rng.randf_range(-1.6, 1.6))
+	var main := _bolt_points(top, Vector3.ZERO, 1.35, 5)
+	slot.main_mi.mesh = _ribbon_mesh([main], [0.23])
+	slot.glow_mi.mesh = _ribbon_mesh([main], [0.72])
+	var lines: Array = []
+	var widths: Array = []
+	var branch_count := int(round(lerpf(5.0, 11.0, strength)))
+	for i in branch_count:
+		var at := main[_rng.randi_range(4, main.size() - 6)]
+		var dir := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(-0.85, -0.15),
+			_rng.randf_range(-1, 1)).normalized()
+		var len := _rng.randf_range(1.6, 4.6) * (0.5 + 0.5 * strength)
+		var bp := _bolt_points(at, at + dir * len, 0.42, 4)
+		lines.append(bp)
+		widths.append(0.16)
+		# 二级分叉
+		if _rng.randf() < 0.75:
+			var at2 := bp[_rng.randi_range(2, bp.size() - 3)]
+			var dir2 := (dir + Vector3(_rng.randf_range(-0.9, 0.9),
+				_rng.randf_range(-0.5, 0.1), _rng.randf_range(-0.9, 0.9))).normalized()
+			lines.append(_bolt_points(at2, at2 + dir2 * len * 0.45, 0.22, 3))
+			widths.append(0.08)
+	slot.branch_mi.mesh = _ribbon_mesh(lines, widths)
+
+## 雷击大招：pos 为落点地面，on_strike(pos) 在爆发帧回调结算伤害。
+func spawn_lightning(pos: Vector3, on_strike: Callable) -> bool:
+	var slot: Dictionary = {}
+	for s in _lightning_pool:
+		if not s.busy:
+			slot = s
+			break
+	if slot.is_empty():
+		return false
+	slot.busy = true
+	slot.root.visible = true
+	slot.root.global_position = pos
+	slot.root.rotation.y = _rng.randf() * TAU
+	slot.warn.node.visible = true
+	slot.warn.node.scale = Vector3.ONE * SPEC_ULT.radius * 2.6
+	slot.crack.node.visible = false
+	slot.crack.node.scale = Vector3.ONE * SPEC_ULT.radius * 2.7
+	slot.main_mi.visible = false
+	slot.glow_mi.visible = false
+	slot.branch_mi.visible = true
+	slot.light.light_energy = 0.0
+	_active.append({"kind": "lightning", "slot": slot, "t": 0.0, "pos": pos,
+		"on_strike": on_strike, "struck": false, "regen_t": 1.0})
+	return true
+
+func _update_lightning(e: Dictionary, delta: float) -> void:
+	var slot: Dictionary = e.slot
+	var t: float = e.t
+	var charge := SPEC_ULT.charge
+	var burst_end := charge + SPEC_ULT.burst
+	var total := burst_end + SPEC_ULT.residual
+	e.regen_t += delta
+	if t < charge:
+		# 前摇：紫蓝预警圈收缩脉动 + 天空聚集电弧 + 微光渐强
+		var k := t / charge
+		var pulse := 0.75 + 0.25 * sin(t * 34.0)
+		slot.warn.mat.set_shader_parameter("alpha_mul", (0.25 + 0.75 * k) * pulse)
+		slot.warn.mat.set_shader_parameter("reveal", 1.0)
+		var s := SPEC_ULT.radius * 2.6 * lerpf(1.25, 1.0, k)
+		slot.warn.node.scale = Vector3.ONE * s
+		if e.regen_t >= 0.07:
+			e.regen_t = 0.0
+			_regen_lightning(slot, 0.35 + 0.4 * k)
+		slot.branch_mat.set_shader_parameter("alpha_mul", 0.18 + 0.5 * k * k)
+		slot.light.light_energy = 2.2 * k * k
+		return
+	if not e.struck:
+		e.struck = true
+		slot.warn.node.visible = false
+		slot.main_mi.visible = true
+		slot.glow_mi.visible = true
+		slot.crack.node.visible = true
+		slot.smoke.restart()
+		slot.embers.restart()
+		slot.sparks.restart()
+		_regen_lightning(slot, 1.0)
+		e.regen_t = 0.0
+		if e.on_strike.is_valid():
+			e.on_strike.call(e.pos)
+	if t < burst_end:
+		# 爆发：主干最亮、快速抖动重生、落点强闪
+		var k2 := (t - charge) / SPEC_ULT.burst
+		if e.regen_t >= 0.028:
+			e.regen_t = 0.0
+			_regen_lightning(slot, 1.0)
+		var flicker := _rng.randf_range(0.78, 1.0)
+		slot.main_mat.set_shader_parameter("alpha_mul", flicker)
+		slot.glow_mat.set_shader_parameter("alpha_mul", 0.55 * flicker)
+		slot.branch_mat.set_shader_parameter("alpha_mul", 0.95 * flicker)
+		slot.crack.mat.set_shader_parameter("reveal", clampf(k2 * 1.6, 0.0, 1.0))
+		slot.crack.mat.set_shader_parameter("alpha_mul", 1.0)
+		slot.light.light_energy = lerpf(9.5, 5.0, k2)
+		return
+	# 残留：电弧衰减闪烁、裂纹扩散后淡出、烟柱上飘（粒子自有寿命）
+	var k3 := clampf((t - burst_end) / SPEC_ULT.residual, 0.0, 1.0)
+	if e.regen_t >= 0.085:
+		e.regen_t = 0.0
+		_regen_lightning(slot, 1.0 - k3 * 0.7)
+	var decay := pow(1.0 - k3, 1.6) * _rng.randf_range(0.45, 1.0)
+	slot.main_mat.set_shader_parameter("alpha_mul", decay)
+	slot.glow_mat.set_shader_parameter("alpha_mul", decay * 0.5)
+	slot.branch_mat.set_shader_parameter("alpha_mul", decay * 0.9)
+	slot.crack.mat.set_shader_parameter("reveal", 1.0)
+	slot.crack.mat.set_shader_parameter("alpha_mul", pow(1.0 - k3, 1.25))
+	slot.light.light_energy = 5.0 * pow(1.0 - k3, 2.0)
+	if t >= total:
+		slot.root.visible = false
+		slot.light.light_energy = 0.0
+		slot.busy = false
+		_active.erase(e)
+
+## 小电弧缠绕（弹反/处决/命中爆裂）：目标身上随机分叉电弧闪烁衰减。
+func spawn_arc_wrap(pos: Vector3, radius := 0.9, dur := 0.4) -> void:
+	var slot: Dictionary = {}
+	for s in _arc_pool:
+		if not s.busy:
+			slot = s
+			break
+	if slot.is_empty():
+		return
+	slot.busy = true
+	slot.root.visible = true
+	slot.root.global_position = pos
+	slot.mi.visible = true
+	_active.append({"kind": "arc", "slot": slot, "t": 0.0, "dur": dur,
+		"radius": radius, "regen_t": 1.0})
+
+func _regen_arc(slot: Dictionary, radius: float) -> void:
+	var lines: Array = []
+	var widths: Array = []
+	for i in 8:
+		var a := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(-1.1, 0.4),
+			_rng.randf_range(-1, 1)).normalized() * radius * _rng.randf_range(0.5, 0.85)
+		var b := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(0.2, 1.2),
+			_rng.randf_range(-1, 1)).normalized() * radius * _rng.randf_range(0.5, 0.9)
+		lines.append(_bolt_points(a, b, radius * 0.34, 4))
+		widths.append(0.07)
+	slot.mi.mesh = _ribbon_mesh(lines, widths)
+
+func _update_arc(e: Dictionary, delta: float) -> void:
+	var slot: Dictionary = e.slot
+	e.regen_t += delta
+	if e.regen_t >= 0.05:
+		e.regen_t = 0.0
+		_regen_arc(slot, e.radius)
+	var k := clampf(e.t / e.dur, 0.0, 1.0)
+	slot.mat.set_shader_parameter("alpha_mul",
+		pow(1.0 - k, 1.2) * _rng.randf_range(0.55, 1.0))
+	if k >= 1.0:
+		slot.root.visible = false
+		slot.busy = false
+		_active.erase(e)
+
 # ---------------------------------------------------------------- 池更新
 
 func _process(delta: float) -> void:
@@ -525,6 +954,10 @@ func _process(delta: float) -> void:
 				e.slot.mat.set_shader_parameter("tint", tint)
 				if k >= 1.0:
 					_release_billboard(e)
+			"lightning":
+				_update_lightning(e, delta)
+			"arc":
+				_update_arc(e, delta)
 			"glow":
 				var k2: float = clampf(e.t / e.dur, 0.0, 1.0)
 				e.slot.node.scale = Vector3.ONE * lerpf(0.55, 1.35, k2 * k2)

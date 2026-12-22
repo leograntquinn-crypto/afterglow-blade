@@ -44,6 +44,8 @@ var _field: Node3D
 var _zones: Dictionary = {}
 var _wave_zone_center := Vector2.ZERO
 var _wave_active := false
+var _ult_cd := 0.0
+var _f_prev := false
 
 func _ready() -> void:
 	Engine.time_scale = 1.0
@@ -230,7 +232,7 @@ func _build_play_hud() -> void:
 	_wave_label.add_theme_font_size_override("font_size", 22)
 	layer.add_child(_wave_label)
 	var hint2 := Label.new()
-	hint2.text = "R 重新开始 | Q 格挡/弹反 | Shift 闪避 | 弹反后按 J 处决"
+	hint2.text = "R 重新开始 | Q 格挡/弹反 | Shift 闪避 | 弹反后按 J 处决 | F 雷击大招"
 	hint2.position = Vector2(24, 82)
 	layer.add_child(hint2)
 
@@ -308,6 +310,11 @@ func _physics_process(delta: float) -> void:
 	_update_camera()
 	if is_instance_valid(_health):
 		_health.size.x = 200.0 * float(fighter.hp) / 100.0
+	_ult_cd = maxf(_ult_cd - delta, 0.0)
+	var f_now := Input.is_key_pressed(KEY_F)
+	if f_now and not _f_prev and not _demo and phase == "fighting":
+		cast_lightning()
+	_f_prev = f_now
 	if Input.is_key_pressed(KEY_R):
 		get_tree().reload_current_scene()
 		return
@@ -319,6 +326,56 @@ func _physics_process(delta: float) -> void:
 			_wave_label.text = "第 %d / %d 波 · 前往%s（%d 米）" % [wave, WAVE_COUNTS.size(), zone_name, int(flat.distance_to(_wave_zone_center))]
 		else:
 			_wave_label.text = "第 %d / %d 波 · %s · 余敌 %d" % [wave, WAVE_COUNTS.size(), zone_name, _alive_count()]
+
+
+# ---------------------------------------------------------------------------
+# 雷击大招（觉醒技，F 键）：锁定最近敌人落雷，无目标时劈主角前方。
+# 节奏/数值读 data/combat_frames.json 的 ult 段（A4.1 大招 0.40/0.12/0.80），
+# 伤害在爆发帧由 fx 回调结算；冻结帧数据不动。
+# ---------------------------------------------------------------------------
+
+func cast_lightning() -> bool:
+	if _ult_cd > 0.0 or fx == null:
+		return false
+	var range_m := CombatConfig.num("ult", "target_range_m", 12.0)
+	var best: Node3D = null
+	var best_d := range_m
+	for e in enemies:
+		if is_instance_valid(e) and e.hp > 0:
+			var d := fighter.global_position.distance_to(e.global_position)
+			if d < best_d:
+				best_d = d
+				best = e
+	var pos: Vector3
+	if best != null:
+		pos = best.global_position
+	else:
+		pos = fighter.global_position + fighter.forward() * 4.0
+	pos.y = _ground_y(pos.x, pos.z) + 0.05
+	if fx.spawn_lightning(pos, _lightning_strike):
+		_ult_cd = CombatConfig.num("ult", "cooldown_sec", 6.0)
+		print("ULT lightning cast at ", pos)
+		return true
+	return false
+
+func _lightning_strike(pos: Vector3) -> void:
+	var radius := CombatConfig.num("ult", "radius_m", 3.2)
+	var dmg := CombatConfig.integer("ult", "damage", 40)
+	for e in enemies:
+		if not is_instance_valid(e) or e.hp <= 0:
+			continue
+		var offset: Vector3 = e.global_position - pos
+		offset.y = 0.0
+		if offset.length() <= radius + 0.4:
+			var dir := offset.normalized() if offset.length() > 0.05 else Vector3.FORWARD
+			e.take_hit(dmg, dir, true, {
+				"kind": "ult",
+				"force_stun_frames": CombatConfig.integer("ult", "stun_frames", 40),
+				"knockback_m": CombatConfig.num("ult", "knockback_m", 2.2),
+				"knockback_frames": CombatConfig.integer("ult", "knockback_frames", 16),
+			})
+	if has_method("add_trauma"):
+		add_trauma(0.45)
 
 func _flow(delta: float) -> void:
 	if phase == "fighting":

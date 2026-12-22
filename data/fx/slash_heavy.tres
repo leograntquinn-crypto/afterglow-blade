@@ -8,6 +8,6 @@ charge = 0.1
 burst = 0.08
 residual = 0.35
 peak = 2.5
-tint = Color(1, 0.72, 0.45, 1)
+tint = Color(0.62, 0.72, 1, 1)
 radius = 2.35
 tilt_deg = 34.0
