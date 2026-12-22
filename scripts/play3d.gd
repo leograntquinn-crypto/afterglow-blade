@@ -46,6 +46,8 @@ var _wave_zone_center := Vector2.ZERO
 var _wave_active := false
 
 func _ready() -> void:
+	Engine.time_scale = 1.0
+	_token_rng.seed = 20261222
 	var args := OS.get_cmdline_user_args()
 	_demo = "--demo" in args
 	_capture = "--capture" in args
@@ -228,8 +230,8 @@ func _build_play_hud() -> void:
 	_wave_label.add_theme_font_size_override("font_size", 22)
 	layer.add_child(_wave_label)
 	var hint2 := Label.new()
-	hint2.text = "R 重新开始"
-	hint2.position = Vector2(24, 72)
+	hint2.text = "R 重新开始 | Q 格挡/弹反 | Shift 闪避 | 弹反后按 J 处决"
+	hint2.position = Vector2(24, 82)
 	layer.add_child(hint2)
 
 func _start_wave(n: int) -> void:
@@ -285,11 +287,10 @@ func _physics_process(delta: float) -> void:
 	_time += delta
 	if _demo:
 		_drive_combat_demo()
-	elif phase == "fighting" or phase == "intermission":
-		var input := Vector2(float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A)), float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)))
-		fighter.direction = (Basis(Vector3.UP, _camera_rig.move_yaw()) * Vector3(input.x, 0, input.y)).normalized()
-		fighter.attack = Input.is_key_pressed(KEY_J)
-		fighter.jump = Input.is_key_pressed(KEY_SPACE)
+	elif (phase == "fighting" or phase == "intermission") and not manual_input_override:
+		_read_fighter_input()
+	_update_attack_tokens()
+	_update_combat_hud()
 	if _demo:
 		_yaw += delta * 0.16
 	if god_mode and is_instance_valid(fighter):
@@ -298,6 +299,8 @@ func _physics_process(delta: float) -> void:
 		fighter.direction = Vector3.ZERO
 		fighter.attack = false
 		fighter.jump = false
+		fighter.guard = false
+		fighter.dodge = false
 	if phase == "fighting" and not _wave_active:
 		var flat := Vector2(fighter.position.x, fighter.position.z)
 		if flat.distance_to(_wave_zone_center) <= AGGRO_RANGE:

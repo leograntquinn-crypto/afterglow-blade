@@ -3,6 +3,9 @@ extends "res://scripts/arena3d.gd"
 const Player3D := preload("res://scripts/player3d.gd")
 const Enemy3D := preload("res://scripts/enemy3d.gd")
 const Fx := preload("res://scripts/fx.gd")
+const CombatConfig := preload("res://scripts/combat_config.gd")
+
+signal combat_event(event_name: String, payload: Dictionary)
 const CAPTURE_TIMES := [1.5, 3.5, 5.5, 8.0]
 const TRAUMA_MAX := 0.6
 const TRAUMA_DECAY := 1.8
@@ -24,8 +27,21 @@ var _verify_phase := 0
 var _verify_victim: WeakRef
 var _initialized := false
 var _failures: Array[String] = []
+var manual_input_override := false
+var _stamina_bar: ColorRect
+var _boss_layer: CanvasLayer
+var _boss_name: Label
+var _boss_hp_bar: ColorRect
+var _boss_break_bar: ColorRect
+var _token_holders: Dictionary = {"melee": null, "ranged": null}
+var _token_cooldowns: Dictionary = {"melee": 0, "ranged": 0}
+var _token_rng := RandomNumberGenerator.new()
+var last_combat_event := ""
+var last_combat_payload: Dictionary = {}
 
 func _ready() -> void:
+	Engine.time_scale = 1.0
+	_token_rng.seed = 20261222
 	var args := OS.get_cmdline_user_args()
 	_demo = "--demo" in args
 	_capture = "--capture" in args
@@ -66,10 +82,21 @@ func _build_hud() -> void:
 	_health.size = Vector2(200, 16)
 	_health.color = Color(0.8, 0.12, 0.2)
 	layer.add_child(_health)
+	var stamina_bg := ColorRect.new()
+	stamina_bg.position = Vector2(24, 46)
+	stamina_bg.size = Vector2(204, 10)
+	stamina_bg.color = Color(0.05, 0.08, 0.06)
+	layer.add_child(stamina_bg)
+	_stamina_bar = ColorRect.new()
+	_stamina_bar.position = Vector2(26, 48)
+	_stamina_bar.size = Vector2(200, 6)
+	_stamina_bar.color = Color(0.25, 0.85, 0.45)
+	layer.add_child(_stamina_bar)
 	var hint := Label.new()
-	hint.text = "HP 100   |   WASD / Space / J   |   Drag to orbit"
-	hint.position = Vector2(24, 48)
+	hint.text = "WASD 移动 | J 攻击/反击 | Q 格挡/弹反 | Shift 闪避 | Space 跳 | 拖动镜头"
+	hint.position = Vector2(24, 60)
 	layer.add_child(hint)
+	_build_boss_hud()
 	_result = Label.new()
 	_result.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -77,9 +104,157 @@ func _build_hud() -> void:
 	_result.add_theme_font_size_override("font_size", 52)
 	layer.add_child(_result)
 
+
+func _build_boss_hud() -> void:
+	_boss_layer = CanvasLayer.new()
+	_boss_layer.visible = false
+	add_child(_boss_layer)
+	_boss_name = Label.new()
+	_boss_name.text = "BOSS"
+	_boss_name.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_boss_name.offset_left = -220
+	_boss_name.offset_right = 220
+	_boss_name.offset_top = 42
+	_boss_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_name.add_theme_font_size_override("font_size", 20)
+	_boss_layer.add_child(_boss_name)
+	var bg := ColorRect.new()
+	bg.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	bg.offset_left = -222
+	bg.offset_right = 222
+	bg.offset_top = 70
+	bg.offset_bottom = 88
+	bg.color = Color(0.08, 0.04, 0.07)
+	_boss_layer.add_child(bg)
+	_boss_hp_bar = ColorRect.new()
+	_boss_hp_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_boss_hp_bar.offset_left = -220
+	_boss_hp_bar.offset_right = 220
+	_boss_hp_bar.offset_top = 72
+	_boss_hp_bar.offset_bottom = 86
+	_boss_hp_bar.color = Color(0.75, 0.08, 0.12)
+	_boss_layer.add_child(_boss_hp_bar)
+	var break_bg := ColorRect.new()
+	break_bg.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	break_bg.offset_left = -222
+	break_bg.offset_right = 222
+	break_bg.offset_top = 90
+	break_bg.offset_bottom = 100
+	break_bg.color = Color(0.10, 0.08, 0.04)
+	_boss_layer.add_child(break_bg)
+	_boss_break_bar = ColorRect.new()
+	_boss_break_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_boss_break_bar.offset_left = 0
+	_boss_break_bar.offset_right = 0
+	_boss_break_bar.offset_top = 91
+	_boss_break_bar.offset_bottom = 99
+	_boss_break_bar.color = Color(1.0, 0.68, 0.12)
+	_boss_layer.add_child(_boss_break_bar)
+
+func emit_combat_event(event_name: String, payload: Dictionary = {}) -> void:
+	last_combat_event = event_name
+	last_combat_payload = payload
+	combat_event.emit(event_name, payload)
+
+func set_execute_camera_scale(scale: float) -> void:
+	if _camera_rig != null:
+		_camera_rig.distance_scale = scale
+
+func notify_boss_broken(boss: Node3D) -> void:
+	emit_combat_event("boss_broken", {"boss": boss})
+	if is_instance_valid(fighter) and fighter.has_method("open_counter_window"):
+		fighter.open_counter_window("boss_execute", boss,
+			CombatConfig.integer("guard", "counter_window_boss_break_frames", 150))
+
+func _boss_enemy() -> Node3D:
+	for enemy in enemies:
+		if is_instance_valid(enemy) and enemy.hp > 0 and String(enemy.get("rank")) == "boss":
+			return enemy
+	return null
+
+func _update_combat_hud() -> void:
+	if is_instance_valid(fighter) and is_instance_valid(_stamina_bar):
+		_stamina_bar.size.x = 200.0 * clampf(fighter.stamina / maxf(1.0, fighter.stamina_max), 0.0, 1.0)
+		_stamina_bar.color = Color(0.95, 0.25, 0.18) if fighter.stamina <= 20.0 else Color(0.25, 0.85, 0.45)
+	var boss := _boss_enemy()
+	if _boss_layer != null:
+		_boss_layer.visible = boss != null
+	if boss != null:
+		_boss_hp_bar.offset_right = -220.0 + 440.0 * clampf(float(boss.hp) / float(maxi(1, boss.max_hp)), 0.0, 1.0)
+		var ratio := clampf(boss.break_gauge / maxf(1.0, boss.break_max), 0.0, 1.0)
+		_boss_break_bar.offset_left = -220.0 * ratio
+		_boss_break_bar.offset_right = 220.0 * ratio
+		_boss_break_bar.color = Color(1.0, 0.86, 0.25) if boss.break_gauge >= CombatConfig.num("boss_break", "glow_threshold", 80.0) else Color(1.0, 0.68, 0.12)
+
+func _read_fighter_input() -> void:
+	if manual_input_override:
+		return
+	var input := Vector2(float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A)), float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)))
+	fighter.direction = (Basis(Vector3.UP, _camera_rig.move_yaw()) * Vector3(input.x, 0, input.y)).normalized()
+	fighter.attack = Input.is_key_pressed(KEY_J)
+	fighter.jump = Input.is_key_pressed(KEY_SPACE)
+	fighter.guard = Input.is_key_pressed(KEY_Q) \
+		or Input.is_mouse_button_pressed(MOUSE_BUTTON_XBUTTON1) \
+		or Input.is_joy_button_pressed(0, JOY_BUTTON_LEFT_SHOULDER)
+	fighter.dodge = Input.is_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_K) \
+		or Input.is_joy_button_pressed(0, JOY_BUTTON_B)
+
+# D4 攻击令牌池：近战/远程各 1；精英无视令牌但压制小怪，Boss 独立并冻结小怪令牌。
+func _token_kind(enemy: Node3D) -> String:
+	return String(enemy.get("attack_kind")) if enemy != null else "melee"
+
+func _active_elite_or_boss_attacking() -> bool:
+	for enemy in enemies:
+		if is_instance_valid(enemy) and enemy.hp > 0 and enemy.state == "atk" \
+				and String(enemy.get("rank")) in ["elite", "boss"]:
+			return true
+	return false
+
+func attack_token_available(enemy: Node3D) -> bool:
+	if enemy == null or not is_instance_valid(enemy) or enemy.hp <= 0:
+		return false
+	if String(enemy.get("rank")) in ["elite", "boss"]:
+		return true
+	if is_instance_valid(fighter) and fighter.state == "execute":
+		return false
+	if _active_elite_or_boss_attacking():
+		return false
+	var kind := _token_kind(enemy)
+	var holder: Variant = _token_holders.get(kind)
+	if holder != null and is_instance_valid(holder) and holder != enemy and holder.hp > 0:
+		return false
+	return int(_token_cooldowns.get(kind, 0)) <= 0
+
+func request_attack_token(enemy: Node3D) -> bool:
+	if not attack_token_available(enemy):
+		return false
+	if String(enemy.get("rank")) in ["elite", "boss"]:
+		return true
+	_token_holders[_token_kind(enemy)] = enemy
+	return true
+
+func release_attack_token(enemy: Node3D, immediate := true) -> void:
+	var kind := _token_kind(enemy)
+	if _token_holders.get(kind) == enemy:
+		_token_holders[kind] = null
+		if immediate:
+			_token_cooldowns[kind] = _token_rng.randi_range(
+				CombatConfig.integer("attack_tokens", "next_applicant_delay_min_frames", 30),
+				CombatConfig.integer("attack_tokens", "next_applicant_delay_max_frames", 60))
+
+func _update_attack_tokens() -> void:
+	for kind in _token_cooldowns.keys():
+		_token_cooldowns[kind] = maxi(0, int(_token_cooldowns[kind]) - 1)
+	for kind in _token_holders.keys():
+		var holder: Variant = _token_holders[kind]
+		if holder != null and (not is_instance_valid(holder) or holder.hp <= 0):
+			_token_holders[kind] = null
+
 func apply_hitstop(attacker: CharacterBody3D, victim: CharacterBody3D, heavy: bool) -> void:
-	var atk_freeze := 6 if heavy else 4
-	var vic_freeze := 8 if heavy else 5
+	apply_hitstop_custom(attacker, victim, 6 if heavy else 4, 8 if heavy else 5)
+
+func apply_hitstop_custom(attacker: CharacterBody3D, victim: CharacterBody3D,
+		atk_freeze: int, vic_freeze: int) -> void:
 	if attacker != null:
 		attacker.freeze_t = maxi(attacker.freeze_t, atk_freeze)
 	if victim != null:
@@ -124,11 +299,10 @@ func _physics_process(delta: float) -> void:
 		_drive_verify()
 	elif _demo:
 		_drive_combat_demo()
-	else:
-		var input := Vector2(float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A)), float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)))
-		fighter.direction = (Basis(Vector3.UP, _camera_rig.move_yaw()) * Vector3(input.x, 0, input.y)).normalized()
-		fighter.attack = Input.is_key_pressed(KEY_J)
-		fighter.jump = Input.is_key_pressed(KEY_SPACE)
+	elif not manual_input_override:
+		_read_fighter_input()
+	_update_attack_tokens()
+	_update_combat_hud()
 	if _demo:
 		_yaw += delta * 0.16
 	_update_camera()
@@ -155,6 +329,8 @@ func _drive_combat_demo() -> void:
 				target = enemy
 	fighter.direction = Vector3.ZERO
 	fighter.attack = false
+	fighter.guard = false
+	fighter.dodge = false
 	if target:
 		var offset: Vector3 = target.position - fighter.position
 		offset.y = 0
@@ -192,6 +368,8 @@ func _process(delta: float) -> void:
 func _drive_verify() -> void:
 	_verify_tick += 1
 	fighter.attack = _verify_tick in [1, 12, 34]
+	fighter.guard = false
+	fighter.dodge = false
 	if _verify_phase == 0 and _verify_tick >= 75:
 		var victim = _verify_victim.get_ref() if _verify_victim != null else null
 		var targets := enemies.filter(func(candidate): return is_instance_valid(candidate) and candidate != victim and candidate.hp > 0)

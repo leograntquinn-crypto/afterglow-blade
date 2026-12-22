@@ -1,5 +1,6 @@
 extends CharacterBody3D
 ## 3D 玩家；所有帧计数以 60Hz 物理帧运行。
+const CombatConfig := preload("res://scripts/combat_config.gd")
 const MOVE_SPEED := 4.2
 const RUN_CLIP_SPEED := 4.2 # S2 run 按 A 路线重做后自然速度实测 4.20 m/s（4b），播放倍率 = 4.2/4.2 = 1.0，第 1 轮临时补丁就此恢复
 const ATTACK1_PLAY_SPEED := 2.71 # attack1 片段 0.875s、接触帧 6.5@24fps=0.271s；对齐代码 CONTACT_FRAME 6/60=0.1s → 0.271/0.1=2.71，从 0 起播第一刀完整可见
@@ -37,11 +38,53 @@ var buffered := false
 var direction := Vector3.ZERO
 var attack := false
 var jump := false
+var guard := false
+var dodge := false
 var previous_attack := false
 var previous_jump := false
+var previous_guard := false
+var previous_dodge := false
 var freeze_t := 0
 var buf_attack_age := 999
 var buf_jump_age := 999
+var buf_guard_age := 999
+var buf_dodge_age := 999
+var buf_counter_age := 999
+var frame_t := 0
+var stamina := 100.0
+var stamina_max := 100.0
+var stamina_regen_delay_t := 0
+var block_stagger_t := 0
+var block_stagger_duration := 10
+var _raise_counted := false
+var active_counter_kind := ""
+var counter_open_frame := -9999
+var dodge_idle_t := 0
+var guard_broken_t := 0
+var parry_window_frames := 13
+var parry_connected := false
+var empty_raise_count := 0
+var last_empty_raise_frame := -9999
+var last_guard_press_frame := -9999
+var counter_window_t := 0
+var counter_kind := ""
+var counter_target: Node3D
+var last_guard_result := ""
+var guard_slide_dir := Vector3.ZERO
+var guard_slide_dist := 0.0
+var guard_slide_t := 0
+var dodge_dir := Vector3.FORWARD
+var dodge_chain_count := 0
+var dodge_chain_cooldown_t := 0
+var counter_move_from := Vector3.ZERO
+var counter_move_to := Vector3.ZERO
+var counter_move_total := 0.0
+var counter_downgraded := false
+var _execute_frame_acc := 0.0
+var _execute_slow_start_msec := 0
+var _sword_waves: Array = []
+var _counter_ring: MeshInstance3D
+var _counter_prompt: Label3D
 var anim_speed := 1.0
 var magnet_target: Node3D
 var magnet_remaining := 0.0
@@ -94,11 +137,98 @@ func setup(owner_stage: Node) -> void:
 	flash.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	flash.albedo_color = Color(1, 0.08, 0.03, 0.65)
 	flash.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	stamina_max = CombatConfig.num("guard", "stamina_max", 100.0)
+	stamina = stamina_max
+	_build_counter_prompt()
 	var fx = stage.get("fx") if stage != null else null
 	if fx != null:
 		snow_emitter = fx.make_snow_emitter()
 		snow_emitter.position = Vector3(0, 0.10, 0)
 		add_child(snow_emitter)
+
+
+func _cfg_i(key: String, fallback: int) -> int:
+	return CombatConfig.integer("guard", key, fallback)
+
+func _cfg_f(key: String, fallback: float) -> float:
+	return CombatConfig.num("guard", key, fallback)
+
+func _build_counter_prompt() -> void:
+	# D10.3 提示：脚下金色亮环（半径 1.2m）+ 目标头顶攻击键图标。
+	_counter_ring = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.08
+	torus.outer_radius = 1.2
+	torus.rings = 48
+	torus.ring_segments = 8
+	_counter_ring.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1.0, 0.72, 0.18, 0.9)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.62, 0.10)
+	mat.emission_energy_multiplier = 1.6
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_counter_ring.material_override = mat
+	_counter_ring.position.y = 0.08
+	_counter_ring.visible = false
+	add_child(_counter_ring)
+	_counter_prompt = Label3D.new()
+	_counter_prompt.text = "J"
+	_counter_prompt.font_size = 128
+	_counter_prompt.pixel_size = 0.0035
+	_counter_prompt.modulate = Color(1.0, 0.78, 0.20)
+	_counter_prompt.outline_size = 16
+	_counter_prompt.outline_modulate = Color(0.08, 0.04, 0.0)
+	_counter_prompt.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_counter_prompt.no_depth_test = true
+	_counter_prompt.visible = false
+	add_child(_counter_prompt)
+
+func _emit_combat_event(event_name: String, payload: Dictionary = {}) -> void:
+	if stage != null and stage.has_method("emit_combat_event"):
+		stage.emit_combat_event(event_name, payload)
+
+func is_guard_state() -> bool:
+	return state in ["guard_raise", "block", "block_stagger", "guard_lower"]
+
+func is_parry_window_open() -> bool:
+	return state == "guard_raise" and state_t < parry_window_frames
+
+func is_invulnerable() -> bool:
+	if state == "dodge":
+		return state_t >= CombatConfig.integer("dodge", "iframe_start", 2) \
+			and state_t <= CombatConfig.integer("dodge", "iframe_end", 13)
+	if state == "execute":
+		return true
+	if state == "counter":
+		return state_t <= _cfg_i("counter_iframe_end", 10)
+	return false
+
+func open_counter_window(kind: String, target: Node3D, frames: int) -> void:
+	if target == null or not is_instance_valid(target) or target.hp <= 0:
+		return
+	counter_kind = kind
+	counter_target = target
+	counter_window_t = frames
+	counter_open_frame = frame_t
+	_update_counter_prompt()
+
+func close_counter_window() -> void:
+	counter_window_t = 0
+	counter_kind = ""
+	counter_target = null
+	_update_counter_prompt()
+
+func _update_counter_prompt() -> void:
+	var active: bool = counter_window_t > 0 and counter_target != null \
+		and is_instance_valid(counter_target) and counter_target.hp > 0
+	if _counter_ring != null:
+		_counter_ring.visible = active and (counter_window_t > 15 or frame_t % 6 < 3)
+	if _counter_prompt != null:
+		_counter_prompt.visible = active
+		if active:
+			_counter_prompt.global_position = counter_target.global_position + Vector3.UP * 2.35
 
 ## S2 素体无武器网格：单刃长剑独立资产挂 socket_weapon.R（攻击可读性返工 2026-12-22）。
 ## 剑本地空间：握柄中心原点、刃沿 +Y、刃口朝 +Z；挂载旋转由截帧校准。
@@ -209,11 +339,11 @@ func _pin_root(anim: Animation, skel: Skeleton3D) -> void:
 			var d := v - first
 			anim.track_set_key_value(t, k, first + up * d.dot(up))
 
-func _play_anim(anim_name: String, speed: float, from_time := -1.0) -> void:
+func _play_anim(anim_name: String, speed: float, from_time := -1.0, force := false) -> void:
 	anim_speed = speed
 	if anim_player == null or not anim_player.has_animation(anim_name):
 		return
-	if cur_anim == anim_name and anim_player.is_playing():
+	if not force and cur_anim == anim_name and anim_player.is_playing():
 		return
 	cur_anim = anim_name
 	anim_player.speed_scale = speed
@@ -230,33 +360,93 @@ func _overlay(node: Node, enabled: bool) -> void:
 	for child in node.get_children():
 		_overlay(child, enabled)
 
+func _process(_delta: float) -> void:
+	# 处决慢镜头按实时帧恢复（规格 D10.4）：15 实时帧 0.3，再 6 实时帧线性回 1.0。
+	if _execute_slow_start_msec > 0:
+		var elapsed_frames := float(Time.get_ticks_msec() - _execute_slow_start_msec) * 60.0 / 1000.0
+		var hold := float(_cfg_i("execute_slowmo_realtime_frames", 15))
+		var recover := float(_cfg_i("execute_slowmo_recover_realtime_frames", 6))
+		var slow := _cfg_f("execute_slowmo_scale", 0.3)
+		if elapsed_frames < hold:
+			Engine.time_scale = slow
+		elif elapsed_frames < hold + recover:
+			Engine.time_scale = lerpf(slow, 1.0, (elapsed_frames - hold) / recover)
+		else:
+			Engine.time_scale = 1.0
+			_execute_slow_start_msec = 0
+
+func _reset_execute_effects() -> void:
+	_execute_slow_start_msec = 0
+	_execute_frame_acc = 0.0
+	Engine.time_scale = 1.0
+	if stage != null and stage.has_method("set_execute_camera_scale"):
+		stage.set_execute_camera_scale(1.0)
+
 func _physics_process(delta: float) -> void:
+	# 输入边沿在冻结检查之前记录（D1）；举剑/闪避/反击缓冲寿命只在未冻结帧减少。
 	var pressed := attack and not previous_attack
 	var jumped := jump and not previous_jump
+	var guard_pressed := guard and not previous_guard
+	var dodge_pressed := dodge and not previous_dodge
 	previous_attack = attack
 	previous_jump = jump
+	previous_guard = guard
+	previous_dodge = dodge
 	if pressed:
 		buf_attack_age = 0
+		buf_counter_age = 0
 	if jumped:
 		buf_jump_age = 0
+	if guard_pressed:
+		buf_guard_age = 0
+	if dodge_pressed:
+		buf_dodge_age = 0
 	if buf_attack_age < 999:
 		buf_attack_age += 1
 	if buf_jump_age < 999:
 		buf_jump_age += 1
+	_update_sword_waves(delta)
 	if freeze_t > 0:
-		freeze_t -= 1
-		if spring_runtime != null:
-			spring_runtime.set_frozen(true)
-		if anim_player != null:
-			anim_player.speed_scale = 0.0
-		if shake_t > 0:
-			_shake_apply()
-		return
+		# D8：攻击方顿帧中闪避可立即结束自身冻结（破防/受击/处决不可）。
+		if not _can_dodge_cancel_freeze():
+			freeze_t -= 1
+			if spring_runtime != null:
+				spring_runtime.set_frozen(true)
+			if anim_player != null:
+				anim_player.speed_scale = 0.0
+			if shake_t > 0:
+				_shake_apply()
+			_update_counter_prompt()
+			return
+		freeze_t = 0
 	if anim_player != null:
 		anim_player.speed_scale = anim_speed
 	if spring_runtime != null:
 		spring_runtime.set_frozen(false)
-	state_t += 1
+	frame_t += 1
+	var advance_state := true
+	if state == "execute" and _execute_slow_start_msec > 0 \
+			and state_t >= _cfg_i("execute_slowmo_start_frame", 8):
+		_execute_frame_acc += Engine.time_scale
+		if _execute_frame_acc < 1.0:
+			advance_state = false
+		else:
+			_execute_frame_acc -= 1.0
+	if advance_state:
+		state_t += 1
+	_update_stamina()
+	if dodge_chain_cooldown_t > 0 and state != "dodge":
+		dodge_chain_cooldown_t -= 1
+	if state != "dodge":
+		dodge_idle_t += 1
+		if dodge_idle_t >= 20 and dodge_chain_cooldown_t <= 0:
+			dodge_chain_count = 0
+	else:
+		dodge_idle_t = 0
+	if state == "block_stagger":
+		block_stagger_t = maxi(0, block_stagger_duration - state_t)
+	if state == "guard_broken":
+		guard_broken_t = maxi(0, _cfg_i("guard_broken_frames", 60) - state_t)
 	flash_t = maxi(0, flash_t - 1)
 	_overlay(visual, flash_t > 0)
 	if shake_t > 0:
@@ -265,56 +455,118 @@ func _physics_process(delta: float) -> void:
 	else:
 		visual.position = Vector3.ZERO
 	if hp <= 0:
+		_reset_execute_effects()
+		close_counter_window()
 		return
-	match state:
-		"attack":
-			if (atk_idx < 2 and state_t == 5) or (atk_idx == 2 and state_t == 1):
-				_spawn_slash_fx()
-			if state_t == CONTACT_FRAME:
-				collision_mask = 1 | 4
-				_do_hit()
-			if 1 <= state_t and state_t < CONTACT_FRAME:
-				_magnet_step(delta)
-			if state_t == CANCEL_FRAME:
-				if buf_attack_age <= ATTACK_BUFFER:
-					buffered = true
-				buf_attack_age = 999
-			velocity.x = move_toward(velocity.x, 0, 8 * delta)
-			velocity.z = move_toward(velocity.z, 0, 8 * delta)
-			if state_t >= ATTACK_FRAMES:
-				collision_mask = 1 | 4
-				if buffered and atk_idx < 2:
-					start_attack(atk_idx + 1)
-				else:
-					state = "idle"
-		"hurt":
-			if state_t >= HURT_FRAMES:
-				state = "idle"
-		_:
-			if buf_attack_age <= ATTACK_BUFFER:
-				start_attack(0)
-				buf_attack_age = 999
-			velocity.x = move_toward(velocity.x, direction.x * MOVE_SPEED, ACCEL * delta)
-			velocity.z = move_toward(velocity.z, direction.z * MOVE_SPEED, ACCEL * delta)
-			if direction.length_squared() > 0.001:
-				visual.rotation.y = lerp_angle(visual.rotation.y, atan2(direction.x, direction.z), minf(TURN_SPEED * delta, 1))
-			if not is_on_floor():
-				_play_anim("jump", 1.5)
-			elif direction.length_squared() > 0.001:
-				# 播放倍率随实际水平速度同步，起步/停步加速段脚不滑；满速时 = MOVE_SPEED/RUN_CLIP_SPEED = 1.0
-				var h_speed := Vector2(velocity.x, velocity.z).length()
-				_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED)
-			else:
-				_play_anim("idle", 1.0)
-			if buf_jump_age <= JUMP_BUFFER and is_on_floor():
-				velocity.y = JUMP_SPEED
-				buf_jump_age = 999
+	_validate_counter_window()
+	if advance_state:
+		if not _try_dodge_input() and not _try_guard_input():
+			match state:
+				"attack":
+					if (atk_idx < 2 and state_t == 5) or (atk_idx == 2 and state_t == 1):
+						_spawn_slash_fx()
+					if state_t == CONTACT_FRAME:
+						collision_mask = 1 | 4
+						_do_hit()
+					if 1 <= state_t and state_t < CONTACT_FRAME:
+						_magnet_step(delta)
+					if state_t == CANCEL_FRAME:
+						if buf_attack_age <= ATTACK_BUFFER:
+							buffered = true
+						buf_attack_age = 999
+					velocity.x = move_toward(velocity.x, 0, 8 * delta)
+					velocity.z = move_toward(velocity.z, 0, 8 * delta)
+					if state_t >= ATTACK_FRAMES:
+						collision_mask = 1 | 4
+						if buffered and atk_idx < 2:
+							start_attack(atk_idx + 1)
+						else:
+							state = "idle"
+				"hurt":
+					velocity.x = move_toward(velocity.x, 0, 10 * delta)
+					velocity.z = move_toward(velocity.z, 0, 10 * delta)
+					if state_t >= HURT_FRAMES:
+						state = "idle"
+				"guard_raise":
+					_guard_move(delta)
+					if state_t >= _cfg_i("raise_frames", 13):
+						_register_empty_raise()
+						state = "block" if guard else "guard_lower"
+						state_t = 0
+				"block":
+					if not guard:
+						state = "guard_lower"
+						state_t = 0
+					_guard_move(delta)
+					if buf_attack_age <= ATTACK_BUFFER:
+						if not _try_counter_input():
+							start_attack(0)
+				"guard_lower":
+					_guard_move(delta)
+					if buf_attack_age <= ATTACK_BUFFER:
+						if not _try_counter_input():
+							start_attack(0)
+					elif state_t >= _cfg_i("lower_frames", 8):
+						state = "idle"
+						state_t = 0
+				"block_stagger":
+					_guard_slide_step()
+					if state_t >= 4 and _try_counter_input():
+						pass
+					elif state_t >= block_stagger_duration:
+						state = "block" if guard else "guard_lower"
+						state_t = 0
+				"guard_broken":
+					_guard_slide_step()
+					if state_t >= _cfg_i("guard_broken_frames", 60):
+						stamina = _cfg_f("guard_broken_stamina_restore", 40.0)
+						stamina_regen_delay_t = _cfg_i("stamina_regen_delay_frames", 36)
+						state = "idle"
+						state_t = 0
+				"dodge":
+					_dodge_step()
+					if state_t >= CombatConfig.integer("dodge", "attack_cancel_frame", 16) \
+							and buf_attack_age <= ATTACK_BUFFER:
+						collision_mask = 1 | 4
+						start_attack(0)
+					elif state_t >= CombatConfig.integer("dodge", "frames", 22):
+						collision_mask = 1 | 4
+						state = "idle"
+						state_t = 0
+				"counter", "execute":
+					_counter_step(delta)
+				_:
+					if buf_attack_age <= ATTACK_BUFFER:
+						if not _try_counter_input():
+							start_attack(0)
+							buf_attack_age = 999
+					velocity.x = move_toward(velocity.x, direction.x * MOVE_SPEED, ACCEL * delta)
+					velocity.z = move_toward(velocity.z, direction.z * MOVE_SPEED, ACCEL * delta)
+					if direction.length_squared() > 0.001:
+						visual.rotation.y = lerp_angle(visual.rotation.y, atan2(direction.x, direction.z), minf(TURN_SPEED * delta, 1))
+					if not is_on_floor():
+						_play_anim("jump", 1.5)
+					elif direction.length_squared() > 0.001:
+						var h_speed := Vector2(velocity.x, velocity.z).length()
+						_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED)
+					else:
+						_play_anim("idle", 1.0)
+					if buf_jump_age <= JUMP_BUFFER and is_on_floor():
+						velocity.y = JUMP_SPEED
+						buf_jump_age = 999
+	else:
+		velocity.x = 0.0
+		velocity.z = 0.0
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
 	var glow_e := 0.0
 	if state == "attack" and state_t >= 3 and state_t <= 9:
 		glow_e = 1.8 * sin(PI * float(state_t - 3) / 6.0)
+	elif is_guard_state():
+		glow_e = 0.75
+	elif state in ["counter", "execute"]:
+		glow_e = 1.6
 	for m in _sword_mats:
 		m.emission_energy_multiplier = glow_e
 	if snow_emitter != null:
@@ -325,6 +577,368 @@ func _physics_process(delta: float) -> void:
 			snow_emitter.amount = want
 	position.x = clampf(position.x, -bounds_half, bounds_half)
 	position.z = clampf(position.z, -bounds_half, bounds_half)
+	_update_counter_prompt()
+	if buf_guard_age < 999:
+		buf_guard_age += 1
+	if buf_dodge_age < 999:
+		buf_dodge_age += 1
+	if buf_counter_age < 999:
+		buf_counter_age += 1
+	if counter_window_t > 0 and frame_t > counter_open_frame:
+		counter_window_t -= 1
+		if counter_window_t <= 0:
+			close_counter_window()
+
+func _can_dodge_cancel_freeze() -> bool:
+	return buf_dodge_age <= CombatConfig.integer("dodge", "buffer_frames", 8) \
+		and state in ["idle", "attack", "guard_raise", "block", "guard_lower", "block_stagger"]
+
+func _update_stamina() -> void:
+	if stamina_regen_delay_t > 0:
+		stamina_regen_delay_t -= 1
+		return
+	if stamina >= stamina_max or state == "guard_broken":
+		return
+	var rate := _cfg_f("stamina_regen_blocking_per_sec", 12.0) if is_guard_state() \
+		else _cfg_f("stamina_regen_per_sec", 30.0)
+	stamina = minf(stamina_max, stamina + rate / 60.0)
+
+func _validate_counter_window() -> void:
+	if counter_window_t <= 0:
+		return
+	if counter_target == null or not is_instance_valid(counter_target) or counter_target.hp <= 0:
+		close_counter_window()
+		return
+	var offset := counter_target.global_position - global_position
+	offset.y = 0.0
+	if offset.length() > _cfg_f("counter_target_max_distance", 6.0):
+		close_counter_window()
+
+func _try_dodge_input() -> bool:
+	if buf_dodge_age > CombatConfig.integer("dodge", "buffer_frames", 8):
+		return false
+	if dodge_chain_count >= CombatConfig.integer("dodge", "chain_limit", 2) \
+			and dodge_chain_cooldown_t > 0:
+		return false
+	var allowed := false
+	match state:
+		"idle", "attack", "guard_raise", "block", "guard_lower", "block_stagger":
+			allowed = true
+		"counter":
+			allowed = state_t >= _cfg_i("counter_cancel_frame", 18)
+		"execute":
+			allowed = state_t >= _cfg_i("execute_cancel_frame", 34)
+	if not allowed:
+		return false
+	start_dodge()
+	return true
+
+func _try_guard_input() -> bool:
+	if buf_guard_age > 6:
+		return false
+	var allowed := false
+	match state:
+		"idle", "guard_lower":
+			allowed = true
+		"attack":
+			allowed = state_t >= (10 if atk_idx == 2 else 8)
+		"dodge":
+			allowed = state_t >= 14
+		"counter":
+			allowed = state_t >= _cfg_i("counter_cancel_frame", 18)
+		"execute":
+			allowed = state_t >= _cfg_i("execute_cancel_frame", 34)
+	if not allowed:
+		return false
+	start_guard()
+	return true
+
+func start_guard() -> void:
+	if frame_t - last_guard_press_frame > _cfg_i("parry_empty_penalty_frames", 40) \
+			and empty_raise_count >= _cfg_i("parry_empty_limit", 3):
+		empty_raise_count = 0
+	if empty_raise_count >= _cfg_i("parry_empty_limit", 3):
+		parry_window_frames = 0
+	elif empty_raise_count > 0 \
+			and frame_t - last_empty_raise_frame <= _cfg_i("parry_empty_penalty_frames", 40):
+		parry_window_frames = _cfg_i("parry_penalty_window_frames", 7)
+	else:
+		parry_window_frames = _cfg_i("parry_window_frames", 13)
+		if frame_t - last_empty_raise_frame > _cfg_i("parry_empty_penalty_frames", 40):
+			empty_raise_count = 0
+	last_guard_press_frame = frame_t
+	parry_connected = false
+	_raise_counted = false
+	buf_guard_age = 999
+	collision_mask = 1 | 4
+	state = "guard_raise"
+	state_t = 0
+	_play_anim("idle", 0.25)
+	_emit_combat_event("guard_raise", {"parry_window": parry_window_frames})
+
+func _register_empty_raise() -> void:
+	if _raise_counted or parry_connected:
+		return
+	_raise_counted = true
+	empty_raise_count += 1
+	last_empty_raise_frame = frame_t
+
+func start_dodge() -> void:
+	if state == "guard_raise":
+		_raise_counted = true # 闪避取消举剑不记空举（D10 断言 9）
+	close_counter_window()
+	_reset_execute_effects()
+	dodge_dir = direction if direction.length_squared() > 0.001 else -forward()
+	dodge_dir.y = 0.0
+	dodge_dir = dodge_dir.normalized()
+	visual.rotation.y = atan2(dodge_dir.x, dodge_dir.z)
+	buf_dodge_age = 999
+	dodge_chain_count += 1
+	if dodge_chain_count >= CombatConfig.integer("dodge", "chain_limit", 2):
+		dodge_chain_cooldown_t = CombatConfig.integer("dodge", "chain_cooldown_frames", 20)
+	collision_mask = 1
+	velocity.x = 0.0
+	velocity.z = 0.0
+	state = "dodge"
+	state_t = 0
+	_play_anim("dive", 1.6, 0.0, true)
+	_emit_combat_event("dodge", {})
+
+func _dodge_step() -> void:
+	var total_frames := float(CombatConfig.integer("dodge", "frames", 22))
+	var distance := CombatConfig.num("dodge", "distance_m", 3.2)
+	var t1 := clampf(float(state_t) / total_frames, 0.0, 1.0)
+	var t0 := clampf(float(state_t - 1) / total_frames, 0.0, 1.0)
+	var ease1 := 1.0 - pow(1.0 - t1, 3.0)
+	var ease0 := 1.0 - pow(1.0 - t0, 3.0)
+	move_and_collide(dodge_dir * distance * (ease1 - ease0))
+	velocity.x = 0.0
+	velocity.z = 0.0
+
+func _guard_move(delta: float) -> void:
+	# 格挡移速 1.6m/s；自动朝向 6m 内最近敌人（360°/s），无目标跟随输入。
+	var target: Node3D = null
+	var best := _cfg_f("target_search_radius", 6.0)
+	if stage != null:
+		for enemy in stage.enemies:
+			if not is_instance_valid(enemy) or enemy.hp <= 0:
+				continue
+			var offset: Vector3 = enemy.global_position - global_position
+			offset.y = 0.0
+			if offset.length() < best:
+				best = offset.length()
+				target = enemy
+	if target != null:
+		var offset := target.global_position - global_position
+		var wanted := atan2(offset.x, offset.z)
+		var max_step := deg_to_rad(_cfg_f("target_turn_deg_per_sec", 360.0)) * delta
+		visual.rotation.y += clampf(wrapf(wanted - visual.rotation.y, -PI, PI), -max_step, max_step)
+	elif direction.length_squared() > 0.001:
+		visual.rotation.y = lerp_angle(visual.rotation.y, atan2(direction.x, direction.z), minf(TURN_SPEED * delta, 1.0))
+	var speed := _cfg_f("move_speed", 1.6)
+	velocity.x = move_toward(velocity.x, direction.x * speed, ACCEL * delta)
+	velocity.z = move_toward(velocity.z, direction.z * speed, ACCEL * delta)
+	_play_anim("idle", 0.25)
+
+func _guard_slide_step() -> void:
+	velocity.x = 0.0
+	velocity.z = 0.0
+	if guard_slide_t >= 6 or guard_slide_dist <= 0.0:
+		return
+	guard_slide_t += 1
+	var t1 := float(guard_slide_t) / 6.0
+	var t0 := float(guard_slide_t - 1) / 6.0
+	var inc := guard_slide_dist * ((1.0 - pow(1.0 - t1, 3.0)) - (1.0 - pow(1.0 - t0, 3.0)))
+	move_and_collide(guard_slide_dir * inc)
+
+func _try_counter_input() -> bool:
+	if counter_window_t <= 0 or buf_counter_age > _cfg_i("counter_buffer_frames", 12):
+		return false
+	if state == "block_stagger" and state_t < 4:
+		return false
+	if state not in ["idle", "block", "guard_lower", "block_stagger"]:
+		return false
+	return start_counter_from_window()
+
+func start_counter_from_window() -> bool:
+	if counter_target == null or not is_instance_valid(counter_target) or counter_target.hp <= 0:
+		close_counter_window()
+		return false
+	var kind := counter_kind
+	var target := counter_target
+	close_counter_window()
+	buf_attack_age = 999
+	buf_counter_age = 999
+	active_counter_kind = kind
+	counter_target = target
+	var offset := target.global_position - global_position
+	offset.y = 0.0
+	var dist := offset.length()
+	var dir := offset.normalized() if dist > 0.001 else forward()
+	visual.rotation.y = atan2(dir.x, dir.z)
+	var standoff := _cfg_f("execute_standoff_m" if kind != "counter" else "counter_standoff_m", 1.2)
+	var max_disp := _cfg_f("execute_max_displacement_m" if kind != "counter" else "counter_max_displacement_m", 4.0)
+	var wanted_disp := minf(maxf(0.0, dist - standoff), max_disp)
+	counter_move_from = global_position
+	counter_move_to = global_position + dir * wanted_disp
+	counter_move_total = wanted_disp
+	counter_downgraded = false
+	collision_mask = 1
+	velocity = Vector3.ZERO
+	state = "counter" if kind == "counter" else "execute"
+	state_t = 0
+	_execute_frame_acc = 0.0
+	if state == "counter":
+		_play_anim("attack2", ATTACK2_PLAY_SPEED, ATTACK2_PLAY_FROM, true)
+	else:
+		_play_anim("attack1", ATTACK1_PLAY_SPEED, 0.0, true)
+	_emit_combat_event(state, {"kind": kind})
+	return true
+
+func _counter_step(_delta: float) -> void:
+	var is_execute := state == "execute"
+	var move_frames := _cfg_i("execute_move_frames" if is_execute else "counter_move_frames", 3)
+	if state_t >= 1 and state_t <= move_frames and counter_move_total > 0.0:
+		var wanted := counter_move_from.lerp(counter_move_to, float(state_t) / float(move_frames))
+		var step := wanted - global_position
+		step.y = 0.0
+		if step.length() > 0.0001:
+			var coll := move_and_collide(step)
+			if coll != null:
+				counter_move_total = 0.0
+		if is_execute:
+			var fx = stage.get("fx") if stage != null else null
+			if fx != null:
+				fx.spawn_ring(global_position + Vector3.UP * 1.0, 0.35, 0.75,
+					Color(0.65, 0.85, 1.0, 0.75), 1.6, 0.2)
+		if state_t == move_frames:
+			collision_mask = 1 | 4
+			if counter_target != null and is_instance_valid(counter_target):
+				var offset := counter_target.global_position - global_position
+				offset.y = 0.0
+				if offset.length() > REACH:
+					counter_downgraded = true
+					_reset_execute_effects()
+					start_attack(2)
+					return
+	velocity.x = 0.0
+	velocity.z = 0.0
+	if is_execute and state_t == _cfg_i("execute_slowmo_start_frame", 8):
+		_execute_slow_start_msec = Time.get_ticks_msec()
+		Engine.time_scale = _cfg_f("execute_slowmo_scale", 0.3)
+		_execute_frame_acc = 0.0
+	if stage != null and stage.has_method("set_execute_camera_scale"):
+		var cam_scale := 1.0
+		if is_execute:
+			if state_t <= 8:
+				cam_scale = lerpf(1.0, 0.92, float(state_t) / 8.0)
+			elif state_t <= 22:
+				cam_scale = 0.92
+			elif state_t <= 42:
+				cam_scale = lerpf(0.92, 1.0, float(state_t - 22) / 20.0)
+		stage.set_execute_camera_scale(cam_scale)
+	if is_execute:
+		if state_t == 9:
+			_spawn_counter_slash(false)
+		if state_t == _cfg_i("execute_hit1_frame", 10):
+			var dmg := _cfg_i("execute_hit1_damage", 20)
+			if active_counter_kind == "boss_execute" and counter_target != null:
+				dmg = int(round(float(counter_target.max_hp) * _cfg_f("boss_execute_hit1_ratio", 0.04)))
+			_counter_hit(dmg, false, "execute")
+		if state_t == 16:
+			_play_anim("attack2", ATTACK2_PLAY_SPEED, ATTACK2_PLAY_FROM, true)
+		if state_t == 21:
+			_spawn_counter_slash(true)
+		if state_t == _cfg_i("execute_hit2_frame", 22):
+			var dmg2 := _cfg_i("execute_hit2_damage", 28)
+			if active_counter_kind == "boss_execute" and counter_target != null:
+				dmg2 = int(round(float(counter_target.max_hp) * _cfg_f("boss_execute_hit2_ratio", 0.08)))
+			_counter_hit(dmg2, true, "execute")
+			_spawn_sword_wave()
+		if state_t >= _cfg_i("execute_cancel_frame", 34) and buf_attack_age <= ATTACK_BUFFER:
+			_reset_execute_effects()
+			start_attack(0)
+		elif state_t >= _cfg_i("execute_frames", 44):
+			_reset_execute_effects()
+			state = "idle"
+			state_t = 0
+	else:
+		if state_t == 5:
+			_spawn_counter_slash(true)
+		if state_t == _cfg_i("counter_hit_frame", 6):
+			_counter_hit(_cfg_i("counter_damage", 24), true, "counter")
+		if state_t >= _cfg_i("counter_cancel_frame", 18) and buf_attack_age <= ATTACK_BUFFER:
+			start_attack(0)
+		elif state_t >= _cfg_i("counter_frames", 30):
+			state = "idle"
+			state_t = 0
+
+func _spawn_counter_slash(heavy: bool) -> void:
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null:
+		fx.spawn_slash_spec(global_position + Vector3.UP * 1.30, visual.rotation.y,
+			fx.SPEC_HEAVY if heavy else fx.SPEC_NORMAL, false, 0.05 if heavy else -1.0)
+
+func _counter_hit(dmg: int, heavy: bool, kind: String) -> void:
+	if counter_target == null or not is_instance_valid(counter_target) or counter_target.hp <= 0:
+		return
+	var offset := counter_target.global_position - global_position
+	offset.y = 0.0
+	if offset.length() > REACH + 0.3:
+		return
+	if offset.length() > 0.001:
+		visual.rotation.y = atan2(offset.x, offset.z)
+	counter_target.take_hit(dmg, forward(), heavy, {
+		"kind": kind,
+		"force_stun_frames": CombatConfig.integer("poise", "counter_stun_frames", 50),
+		"knockback_m": CombatConfig.num("poise", "counter_knockback_m", 1.6),
+		"knockback_frames": CombatConfig.integer("poise", "counter_knockback_frames", 14),
+	})
+	if stage != null and stage.has_method("apply_hitstop_custom"):
+		if kind == "execute" and not heavy:
+			stage.apply_hitstop_custom(self, counter_target, 4, 5)
+		else:
+			stage.apply_hitstop_custom(self, counter_target, 8, 12)
+	if stage != null and stage.has_method("add_trauma"):
+		stage.add_trauma(0.32)
+
+func _spawn_sword_wave() -> void:
+	_sword_waves.append({
+		"pos": global_position + forward() * 0.8 + Vector3.UP * 1.1,
+		"dir": forward(),
+		"traveled": 0.0,
+		"hit_ids": {},
+	})
+	_emit_combat_event("sword_wave", {})
+
+func _update_sword_waves(delta: float) -> void:
+	if _sword_waves.is_empty() or stage == null:
+		return
+	var speed := _cfg_f("sword_wave_speed_mps", 24.0)
+	var length := _cfg_f("sword_wave_length_m", 6.0)
+	var half_width := _cfg_f("sword_wave_width_m", 1.0) * 0.5
+	var keep: Array = []
+	for wave in _sword_waves:
+		var step := speed * delta
+		wave.pos += wave.dir * step
+		wave.traveled += step
+		var fx = stage.get("fx") if stage != null else null
+		if fx != null:
+			fx.spawn_ring(wave.pos, 0.45, 0.9, Color(0.65, 0.88, 1.0, 0.9), 2.0, 0.16)
+		for enemy in stage.enemies:
+			if not is_instance_valid(enemy) or enemy.hp <= 0 or enemy == counter_target:
+				continue
+			if wave.hit_ids.has(enemy.get_instance_id()):
+				continue
+			var rel: Vector3 = enemy.global_position + Vector3.UP * 1.1 - wave.pos
+			var along: float = rel.dot(wave.dir)
+			var side: float = (rel - wave.dir * along).length()
+			if absf(along) <= step * 0.5 + 0.35 and side <= half_width + 0.32:
+				wave.hit_ids[enemy.get_instance_id()] = true
+				enemy.take_hit(_cfg_i("sword_wave_damage", 12), wave.dir, false, {"kind": "sword_wave"})
+		if wave.traveled < length:
+			keep.append(wave)
+	_sword_waves = keep
 
 func start_attack(index: int) -> void:
 	state = "attack"
@@ -424,27 +1038,156 @@ func _do_hit() -> void:
 		if offset.length() <= REACH and (offset.length() < 0.01 or forward().dot(offset.normalized()) >= cos(deg_to_rad(HALF_ANGLE))):
 			var before: int = enemy.hp
 			var heavy := atk_idx == 2
-			enemy.take_hit(DAMAGE[atk_idx], forward(), heavy)
+			enemy.take_hit(DAMAGE[atk_idx], forward(), heavy, {"kind": "normal"})
 			stage.apply_hitstop(self, enemy, heavy)
 			stage.record_hit(atk_idx, before, enemy.hp)
 			stage.add_trauma(0.32 if heavy else 0.25)
 
-func take_hit(from_dir: Vector3) -> void:
-	if state == "hurt" or hp <= 0:
-		return
-	hp = maxi(0, hp - 8)
+func take_hit(from_dir: Vector3, damage := 8, attacker: Node3D = null,
+		attack_data: Dictionary = {}) -> String:
+	# D10.5 同帧结算顺序：闪避无敌 → unblockable → 背面 → 弹反 → 格挡 → 受击。
+	if hp <= 0:
+		return "ignored"
+	if is_invulnerable():
+		last_guard_result = "dodged"
+		_emit_combat_event("dodged", {"damage": damage})
+		return last_guard_result
+	if state == "hurt":
+		return "ignored"
+	var attack_dir := Vector3(from_dir.x, 0.0, from_dir.z)
+	if attack_dir.length_squared() < 0.0001:
+		attack_dir = -forward()
+	attack_dir = attack_dir.normalized()
+	var source_dir := -attack_dir
+	if attacker != null and is_instance_valid(attacker):
+		var to_source := attacker.global_position - global_position
+		to_source.y = 0.0
+		if to_source.length() > 0.001:
+			source_dir = to_source.normalized()
+	var frontal := forward().dot(source_dir) >= cos(deg_to_rad(_cfg_f("front_half_angle_deg", 60.0)))
+	var unblockable := bool(attack_data.get("unblockable", false))
+	var heavy := bool(attack_data.get("heavy", false))
+	if not unblockable and frontal and is_parry_window_open():
+		return _resolve_parry(attack_dir, damage, attacker, attack_data)
+	if not unblockable and frontal and is_guard_state():
+		return _resolve_block(attack_dir, damage, attacker, attack_data, heavy)
+	return _resolve_hurt(attack_dir, damage, attacker)
+
+func _resolve_parry(attack_dir: Vector3, damage: int, attacker: Node3D,
+		attack_data: Dictionary) -> String:
+	parry_connected = true
+	_raise_counted = true
+	empty_raise_count = 0
+	stamina = minf(stamina_max, stamina + _cfg_f("parry_stamina_restore", 10.0))
+	freeze_t = maxi(freeze_t, 4)
+	_shake(-attack_dir, 0.02, 4)
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null and fx.has_method("spawn_parry"):
+		fx.spawn_parry(global_position + forward() * 0.55 + Vector3.UP * 1.25,
+			Vector3(-attack_dir.z, 0, attack_dir.x))
+	Input.start_joy_vibration(0, 0.35, 0.85, 0.15)
+	var result: Dictionary = {}
+	if attacker != null and is_instance_valid(attacker) and attacker.has_method("apply_parry"):
+		result = attacker.apply_parry(self, attack_data)
+	elif attacker != null and is_instance_valid(attacker):
+		attacker.freeze_t = maxi(attacker.freeze_t, 10)
+		attacker.stun_t = maxi(attacker.stun_t, _cfg_i("parry_stun_normal_frames", 70))
+		attacker.state = "hurt"
+		attacker.state_t = 0
+	var rank := String(attacker.get("rank")) if attacker != null and is_instance_valid(attacker) else "normal"
+	if bool(result.get("boss_broken", false)):
+		open_counter_window("boss_execute", attacker,
+			_cfg_i("counter_window_boss_break_frames", 150))
+	elif rank == "boss":
+		open_counter_window("counter", attacker, _cfg_i("counter_window_parry_frames", 72))
+	else:
+		open_counter_window("execute", attacker, _cfg_i("counter_window_parry_frames", 72))
+	_emit_combat_event("parry", {"damage": damage, "rank": rank})
+	if guard:
+		# 连续弹反：键还按着时自动续开 9 帧窗口，不算空举。
+		state = "guard_raise"
+		state_t = 0
+		parry_window_frames = _cfg_i("parry_chain_window_frames", 9)
+		parry_connected = false
+		_raise_counted = true
+	last_guard_result = "parry"
+	return last_guard_result
+
+func _resolve_block(attack_dir: Vector3, damage: int, attacker: Node3D,
+		attack_data: Dictionary, heavy: bool) -> String:
+	var guard_cost := float(attack_data.get("guard_cost", -1.0))
+	if guard_cost < 0.0:
+		guard_cost = float(damage) * (1.5 if heavy else 1.0)
+	stamina -= guard_cost
+	stamina_regen_delay_t = _cfg_i("stamina_regen_delay_frames", 36)
+	guard_slide_dir = attack_dir
+	guard_slide_t = 0
+	freeze_t = maxi(freeze_t, 3)
+	_shake(-attack_dir, 0.02, 3)
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null and fx.has_method("spawn_block"):
+		fx.spawn_block(global_position + forward() * 0.55 + Vector3.UP * 1.25,
+			Vector3(-attack_dir.z, 0, attack_dir.x), heavy)
+	Input.start_joy_vibration(0, 0.15, 0.30, 0.06)
+	if attacker != null and is_instance_valid(attacker):
+		attacker.freeze_t = maxi(attacker.freeze_t, 3)
+	var boss_broken := false
+	if attacker != null and is_instance_valid(attacker) and String(attacker.get("rank")) == "boss" \
+			and attacker.has_method("add_break"):
+		boss_broken = bool(attacker.add_break(
+			CombatConfig.num("boss_break", "block_gain", 4.0), "block"))
+	if stamina <= 0.0:
+		stamina = 0.0
+		var penetration := int(round(float(damage) * _cfg_f("guard_broken_penetration_ratio", 0.5)))
+		hp = maxi(0, hp - penetration)
+		flash_t = 4
+		close_counter_window()
+		guard_slide_dist = 0.5
+		state = "guard_broken"
+		state_t = 0
+		guard_broken_t = _cfg_i("guard_broken_frames", 60)
+		_play_anim("hit", 1.2, 0.0, true)
+		_emit_combat_event("guard_broken", {"damage": penetration})
+		last_guard_result = "guard_broken"
+		return last_guard_result
+	var chip := int(attack_data.get("chip", 0))
+	if chip > 0:
+		hp = maxi(0, hp - chip)
+		flash_t = 3
+	block_stagger_duration = _cfg_i("block_stagger_heavy_frames" if heavy else "block_stagger_frames", 16 if heavy else 10)
+	block_stagger_t = block_stagger_duration
+	guard_slide_dist = _cfg_f("block_slide_heavy_m" if heavy else "block_slide_m", 0.35 if heavy else 0.15)
+	state = "block_stagger"
+	state_t = 0
+	_play_anim("hit", 3.0, 0.0, true)
+	if boss_broken:
+		open_counter_window("boss_execute", attacker,
+			_cfg_i("counter_window_boss_break_frames", 150))
+	else:
+		open_counter_window("counter", attacker, _cfg_i("counter_window_block_frames", 51))
+	_emit_combat_event("block", {"damage": damage, "guard_cost": guard_cost, "chip": chip})
+	last_guard_result = "block"
+	return last_guard_result
+
+func _resolve_hurt(attack_dir: Vector3, damage: int, _attacker: Node3D) -> String:
+	hp = maxi(0, hp - damage)
+	close_counter_window()
+	_reset_execute_effects()
 	state = "hurt"
 	state_t = 0
 	flash_t = 4
 	var fx = stage.get("fx") if stage != null else null
 	if fx != null:
-		fx.spawn_hit(global_position + Vector3.UP * 1.1 - from_dir * 0.3,
-			Vector3(-from_dir.z, 0, from_dir.x), false)
+		fx.spawn_hit(global_position + Vector3.UP * 1.1 - attack_dir * 0.3,
+			Vector3(-attack_dir.z, 0, attack_dir.x), false)
 	freeze_t = maxi(freeze_t, 4)
-	_shake(-from_dir, 0.03, 4)
-	_play_anim("death" if hp <= 0 else "hit", 1.0 if hp <= 0 else 4.0)
-	velocity.x = from_dir.x * KNOCKBACK / (HURT_FRAMES / 60.0)
-	velocity.z = from_dir.z * KNOCKBACK / (HURT_FRAMES / 60.0)
+	_shake(-attack_dir, 0.03, 4)
+	_play_anim("death" if hp <= 0 else "hit", 1.0 if hp <= 0 else 4.0, -1.0, true)
+	velocity.x = attack_dir.x * KNOCKBACK / (HURT_FRAMES / 60.0)
+	velocity.z = attack_dir.z * KNOCKBACK / (HURT_FRAMES / 60.0)
+	_emit_combat_event("player_hurt", {"damage": damage})
+	last_guard_result = "hit"
+	return last_guard_result
 
 func _shake(dir: Vector3, amp: float, frames: int) -> void:
 	shake_dir = dir

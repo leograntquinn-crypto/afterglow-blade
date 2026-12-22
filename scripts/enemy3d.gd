@@ -1,5 +1,6 @@
 extends CharacterBody3D
 ## 地面腐骨兵 AI + 可选烬翼模型/飞行状态机；帧更新按 60Hz。
+const CombatConfig := preload("res://scripts/combat_config.gd")
 const MAX_HP := 60
 const MOVE_SPEED := 1.6
 const HIT_RANGE := 2.0
@@ -21,6 +22,23 @@ const FLY_ATTACK_PERIOD := 1.4
 var stage: Node
 var player: CharacterBody3D
 var hp := MAX_HP
+var max_hp := MAX_HP
+var rank := "normal" # normal / elite / boss（D6/D10 接口；当前波次仍全 normal）
+var attack_kind := "melee" # melee / ranged（D4 分池）
+var poise_max := 0.0
+var poise := 0.0
+var poise_idle_t := 9999
+var break_gauge := 0.0
+var break_max := 100.0
+var break_idle_t := 9999
+var boss_broken := false
+var recoil_t := 0
+var sway_t := 0
+var token_held := false
+var token_hold_t := 0
+var circle_dir := 1.0
+var circle_t := 0
+var circle_switch_frames := 120
 var state := "idle"
 var state_t := 0
 var cd := 30
@@ -44,6 +62,7 @@ var sword: Node3D
 var metal: StandardMaterial3D
 var blade: StandardMaterial3D
 var bar: MeshInstance3D
+var poise_bar: MeshInstance3D
 var death_t := 0
 var _rng := RandomNumberGenerator.new()
 var is_flying := false
@@ -72,7 +91,9 @@ func setup(owner_stage: Node, target: CharacterBody3D, flying := false) -> void:
 		_setup_asset_model()
 	else:
 		_setup_ground_model()
+	attack_kind = "ranged" if is_flying else "melee"
 	_build_hp_bar()
+	configure_rank(rank)
 	_flash_mat = StandardMaterial3D.new()
 	_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_flash_mat.albedo_color = Color(1, 1, 1, 0.85)
@@ -195,6 +216,17 @@ func _build_hp_bar() -> void:
 	bar.material_override = mat
 	bar.position.y = 2.0
 	add_child(bar)
+	var poise_mesh := BoxMesh.new()
+	poise_mesh.size = Vector3(0.8, 0.055, 0.04)
+	poise_bar = MeshInstance3D.new()
+	poise_bar.mesh = poise_mesh
+	var poise_mat := StandardMaterial3D.new()
+	poise_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	poise_mat.albedo_color = Color(0.95, 0.62, 0.10)
+	poise_bar.material_override = poise_mat
+	poise_bar.position.y = 1.88
+	poise_bar.visible = false
+	add_child(poise_bar)
 
 func part(mesh: Mesh, at: Vector3, size: Vector3, material: Material) -> MeshInstance3D:
 	var instance := MeshInstance3D.new()
@@ -212,6 +244,90 @@ func _play_fly_anim(name: String) -> void:
 		return
 	cur_anim = name
 	anim_player.play(name, 0.12)
+
+
+func configure_rank(new_rank: String, hp_override := -1) -> void:
+	rank = new_rank
+	if hp_override > 0:
+		max_hp = hp_override
+		hp = hp_override
+	if rank == "elite":
+		poise_max = CombatConfig.num("poise", "elite_max", 30.0)
+	elif rank == "boss":
+		poise_max = CombatConfig.num("poise", "boss_max", 30.0)
+		break_max = CombatConfig.num("boss_break", "max", 100.0)
+	else:
+		poise_max = 0.0
+	poise = poise_max
+	poise_idle_t = 9999
+	_update_hp_bar()
+
+func set_rank(new_rank: String, hp_override := -1) -> void:
+	configure_rank(new_rank, hp_override)
+
+func _release_token(immediate := true) -> void:
+	if stage != null and stage.has_method("release_attack_token"):
+		stage.release_attack_token(self, immediate)
+	token_held = false
+	token_hold_t = 0
+
+func add_break(amount: float, _source := "") -> bool:
+	if rank != "boss" or hp <= 0 or boss_broken:
+		return false
+	break_gauge = minf(break_max, break_gauge + amount)
+	break_idle_t = 0
+	if break_gauge >= break_max:
+		boss_broken = true
+		stun_t = CombatConfig.integer("boss_break", "broken_stun_frames", 150)
+		state = "hurt"
+		state_t = 0
+		_release_token(true)
+		if stage != null and stage.has_method("notify_boss_broken"):
+			stage.notify_boss_broken(self)
+		_update_hp_bar()
+		return true
+	_update_hp_bar()
+	return false
+
+func apply_parry(_attacker: Node3D, attack_data: Dictionary = {}) -> Dictionary:
+	_release_token(true)
+	flash_t = 4
+	_apply_flash()
+	var dir := Vector3.ZERO
+	if player != null and is_instance_valid(player):
+		dir = global_position - player.global_position
+		dir.y = 0.0
+		dir = dir.normalized() if dir.length() > 0.001 else visual.basis.z
+	var boss_broken_now := false
+	if rank == "boss":
+		recoil_t = 12
+		sway_t = 12
+		freeze_t = maxi(freeze_t, 10)
+		var chain := bool(attack_data.get("chain", false))
+		boss_broken_now = add_break(CombatConfig.num("boss_break",
+			"parry_chain_gain" if chain else "parry_gain", 24.0 if chain else 18.0), "parry")
+		if not boss_broken_now:
+			state = "idle"
+			state_t = 0
+			cd = maxi(cd, 30)
+	elif rank == "elite":
+		poise = 0.0
+		poise_idle_t = 0
+		stun_t = CombatConfig.integer("guard", "parry_stun_elite_frames", 60)
+		state = "hurt"
+		state_t = 0
+		freeze_t = maxi(freeze_t, 10)
+		_start_knockback_values(dir, CombatConfig.num("guard", "parry_knockback_m", 0.5), 6)
+		_shake(dir, 0.05, 10)
+	else:
+		stun_t = CombatConfig.integer("guard", "parry_stun_normal_frames", 70)
+		state = "hurt"
+		state_t = 0
+		freeze_t = maxi(freeze_t, 10)
+		_start_knockback_values(dir, CombatConfig.num("guard", "parry_knockback_m", 0.5), 6)
+		_shake(dir, 0.05, 10)
+	_update_hp_bar()
+	return {"stun": stun_t, "boss_broken": boss_broken_now, "break_gauge": break_gauge}
 
 func _physics_process(delta: float) -> void:
 	if freeze_t > 0:
@@ -233,6 +349,33 @@ func _physics_process(delta: float) -> void:
 	stun_t = maxi(0, stun_t - 1)
 	flash_t = maxi(0, flash_t - 1)
 	_apply_flash()
+	poise_idle_t += 1
+	break_idle_t += 1
+	recoil_t = maxi(0, recoil_t - 1)
+	sway_t = maxi(0, sway_t - 1)
+	if visual != null:
+		visual.rotation.x = -0.14 * float(maxi(recoil_t, sway_t)) / 12.0 \
+			if maxi(recoil_t, sway_t) > 0 else 0.0
+	if poise_max > 0.0 and poise < poise_max \
+			and poise_idle_t >= CombatConfig.integer("poise", "regen_delay_frames", 90):
+		poise = poise_max
+	if rank == "boss" and break_gauge > 0.0 and not boss_broken \
+			and break_idle_t >= CombatConfig.integer("boss_break", "decay_delay_frames", 180):
+		var decay := CombatConfig.num("boss_break", "decay_per_sec", 8.0)
+		if hp * 2 < max_hp:
+			decay *= 0.5
+		break_gauge = maxf(0.0, break_gauge - decay / 60.0)
+	if token_hold_t > 0:
+		token_hold_t -= 1
+		if token_hold_t <= 0:
+			_release_token(true)
+	if state == "hurt" and stun_t <= 0 and break_t <= 0 and hp > 0:
+		state = "idle"
+		state_t = 0
+		cd = maxi(cd, 12)
+		if rank == "boss" and boss_broken:
+			boss_broken = false
+			break_gauge = 0.0
 	if hp <= 0:
 		if is_flying and state != "down":
 			state = "fall"
@@ -275,45 +418,57 @@ func _ground_ai(delta: float) -> void:
 		velocity.x = move_toward(velocity.x, 0, MOVE_SPEED * 4 * delta)
 		velocity.z = move_toward(velocity.z, 0, MOVE_SPEED * 4 * delta)
 	else:
-		if state == "idle" or state == "walk":
-			if distance > HIT_RANGE:
+		if state in ["idle", "walk", "circle"]:
+			var wants_attack := cd == 0 and distance <= HIT_RANGE
+			var token_available: bool = stage == null or not stage.has_method("attack_token_available") \
+				or stage.attack_token_available(self)
+			if wants_attack and token_available:
+				if stage == null or not stage.has_method("request_attack_token") \
+						or stage.request_attack_token(self):
+					token_held = true
+					state = "atk"
+					state_t = 0
+					struck = false
+				else:
+					state = "circle"
+			elif distance > HIT_RANGE and (token_available or distance > CombatConfig.num("attack_tokens", "circle_max_radius_m", 5.0)):
 				state = "walk"
 				if distance > 0.01:
 					velocity.x = offset.normalized().x * MOVE_SPEED
 					velocity.z = offset.normalized().z * MOVE_SPEED
+			elif cd == 0 and not token_available:
+				state = "circle"
 			else:
+				state = "idle"
 				velocity.x = 0.0
 				velocity.z = 0.0
-				if cd == 0:
-					state = "atk"
-					state_t = 0
-					struck = false
+			if state == "circle":
+				_circle_move(offset, distance, delta)
 		elif state == "atk":
 			velocity.x = 0.0
 			velocity.z = 0.0
 			var fx = stage.get("fx") if stage != null else null
 			if fx != null and state_t == 1:
-				# A4.4 预警：贴地扇形条纹外流+进度线，判定帧到达边缘；
-				# 可格挡橙 (1.0,0.55,0.2)；举剑光晕同步渐亮
 				fx.spawn_telegraph(self, HIT_RANGE, Color(1.0, 0.55, 0.2, 1.0),
 					float(WINDUP - 1) / 60.0)
 				fx.spawn_windup_glow(global_position + visual.basis.z * 0.55 + Vector3.UP * 1.95,
 					Color(1.0, 0.45, 0.12, 1.0), float(WINDUP - 1) / 60.0)
 			if fx != null and state_t == WINDUP - 4:
-				# 竖劈刀光（VfxSpec）：爆发扫过在判定帧 WINDUP 扫完最亮，方向可读
 				fx.spawn_slash_spec(global_position + visual.basis.z * 0.35 + Vector3.UP * 1.30,
 					visual.rotation.y, fx.SPEC_GRUNT)
 			if state_t == WINDUP and not struck:
 				struck = true
 				if distance <= HIT_RANGE and visual.basis.z.dot(offset.normalized()) >= cos(deg_to_rad(70)):
-					player.take_hit(visual.basis.z)
-					player.freeze_t = maxi(player.freeze_t, 4)
-					player._shake(-visual.basis.z, 0.03, 4)
-					freeze_t = maxi(freeze_t, 3)
-					_shake(visual.basis.z, 0.03, 3)
+					var result: String = player.take_hit(visual.basis.z, 8, self, {
+						"unblockable": false, "heavy": false, "chip": 0})
+					if result == "hit":
+						freeze_t = maxi(freeze_t, 3)
+						_shake(visual.basis.z, 0.03, 3)
 			if state_t >= RECOVER_END:
 				state = "idle"
+				state_t = 0
 				cd = _rng.randi_range(COOLDOWN_MIN, COOLDOWN_MAX)
+				token_hold_t = CombatConfig.integer("attack_tokens", "hold_after_recover_frames", 20)
 		if state != "atk":
 			if sword != null:
 				sword.rotation.x = 0.2
@@ -330,9 +485,33 @@ func _ground_ai(delta: float) -> void:
 	move_and_slide()
 	if snow_emitter != null:
 		var h_speed := Vector2(velocity.x, velocity.z).length()
-		snow_emitter.emitting = state == "walk" and h_speed > 0.3 and hp > 0
+		snow_emitter.emitting = state in ["walk", "circle"] and h_speed > 0.3 and hp > 0
 		if snow_emitter.amount != 16:
 			snow_emitter.amount = 16
+
+func _circle_move(offset: Vector3, distance: float, _delta: float) -> void:
+	# D4：没令牌者在 3.5–5.0m 环上横移 1.0m/s，90–150 帧换向。
+	circle_t += 1
+	if circle_t >= circle_switch_frames:
+		circle_t = 0
+		circle_dir *= -1.0
+		circle_switch_frames = _rng.randi_range(
+			CombatConfig.integer("attack_tokens", "circle_direction_min_frames", 90),
+			CombatConfig.integer("attack_tokens", "circle_direction_max_frames", 150))
+	var radial := offset.normalized() if distance > 0.01 else Vector3.FORWARD
+	var tangent := Vector3(-radial.z, 0.0, radial.x) * circle_dir
+	var min_r := CombatConfig.num("attack_tokens", "circle_min_radius_m", 3.5)
+	var max_r := CombatConfig.num("attack_tokens", "circle_max_radius_m", 5.0)
+	var radial_speed := 0.0
+	if distance < min_r:
+		radial_speed = -0.75
+	elif distance > max_r:
+		radial_speed = 0.75
+	var move := tangent + radial * radial_speed
+	if move.length() > 0.001:
+		move = move.normalized() * CombatConfig.num("attack_tokens", "circle_speed_mps", 1.0)
+	velocity.x = move.x
+	velocity.z = move.z
 
 func _fly_ai(delta: float) -> void:
 	if not is_instance_valid(player):
@@ -359,12 +538,16 @@ func _fly_ai(delta: float) -> void:
 		velocity = Vector3.ZERO
 		global_position.y = lerpf(global_position.y, player.global_position.y + FLY_HEIGHT, 1.0 - exp(-2.0 * delta))
 		if _fly_attack_t >= FLY_ATTACK_PERIOD:
-			_fly_attack_t = 0.0
-			state = "atk"
-			_play_fly_anim("dive")
-			if d <= FLY_ATTACK_RANGE and player.has_method("take_hit"):
-				player.take_hit(horizontal.normalized())
-				player.freeze_t = maxi(player.freeze_t, 4)
+			if stage == null or not stage.has_method("request_attack_token") \
+					or stage.request_attack_token(self):
+				token_held = true
+				_fly_attack_t = 0.0
+				state = "atk"
+				_play_fly_anim("dive")
+				if d <= FLY_ATTACK_RANGE and player.has_method("take_hit"):
+					player.take_hit(horizontal.normalized(), 8, self, {
+						"unblockable": false, "heavy": false, "chip": 0})
+				token_hold_t = CombatConfig.integer("attack_tokens", "hold_after_recover_frames", 20)
 		move_and_slide()
 	if state == "hurt":
 		_play_fly_anim("hit")
@@ -383,7 +566,7 @@ func _sync_asset_anim() -> void:
 	if anim_player == null:
 		return
 	match state:
-		"walk", "move":
+		"walk", "move", "circle":
 			_play_enemy_anim("walk")
 		"atk":
 			# 攻击混合缩短：0.12s 混合会吃掉举剑蓄力的开头（可读性返工 2026-12-22）
@@ -397,15 +580,22 @@ func _sync_asset_anim() -> void:
 
 func _update_hp_bar() -> void:
 	if bar != null:
-		bar.scale.x = maxf(0.01, float(hp) / float(MAX_HP))
+		bar.scale.x = maxf(0.01, float(hp) / float(maxi(1, max_hp)))
+	if poise_bar != null:
+		poise_bar.visible = hp > 0 and poise_max > 0.0
+		if poise_max > 0.0:
+			poise_bar.scale.x = maxf(0.01, poise / poise_max)
 
 func _start_knockback(dir: Vector3, heavy: bool) -> void:
+	_start_knockback_values(dir, 0.8 if heavy else 0.25, 10 if heavy else 6)
+
+func _start_knockback_values(dir: Vector3, distance: float, frames: int) -> void:
 	knock_dir = Vector3(dir.x, 0.0, dir.z)
 	if knock_dir.length_squared() > 0.0001:
 		knock_dir = knock_dir.normalized()
-	knock_total = 10 if heavy else 6
+	knock_total = maxi(1, frames)
 	knock_t = knock_total
-	knock_dist = 0.8 if heavy else 0.25
+	knock_dist = distance
 
 func _shake(dir: Vector3, amp: float, frames: int) -> void:
 	shake_dir = dir
@@ -421,18 +611,20 @@ func _shake_apply() -> void:
 		shake = shake.normalized()
 	visual.position = shake * shake_amp * cos((state_t - shake_t) * PI)
 
-func take_hit(dmg: int, dir: Vector3, heavy: bool) -> void:
+func take_hit(dmg: int, dir: Vector3, heavy: bool, opts: Dictionary = {}) -> void:
 	if hp <= 0:
 		return
+	var kind := String(opts.get("kind", "normal"))
 	hp -= dmg
 	flash_t = 4
 	_apply_flash()
+	poise_idle_t = 0
 	var fx = stage.get("fx") if stage != null else null
 	if fx != null:
-		# D7：发射点 = 敌人中心 − 攻击方向×0.32 + 上 1.1m，沿挥砍切线飞散
 		fx.spawn_hit(global_position + Vector3.UP * 1.1 - dir * 0.32,
 			Vector3(-dir.z, 0, dir.x), heavy)
 	if hp <= 0:
+		_release_token(true)
 		state = "down"
 		if snow_emitter != null:
 			snow_emitter.emitting = false
@@ -442,15 +634,60 @@ func take_hit(dmg: int, dir: Vector3, heavy: bool) -> void:
 		else:
 			_play_enemy_anim("death" if anim_player != null and anim_player.has_animation("death") else "down", 0.08)
 			_start_dissolve()
+		_update_hp_bar()
+		return
+	# Boss 破势：普通/重击命中累积（弹反/格挡在玩家结算侧累积）。
+	if rank == "boss" and kind == "normal":
+		add_break(CombatConfig.num("boss_break",
+			"heavy_hit_gain" if heavy else "normal_hit_gain", 5.0 if heavy else 2.0), "hit")
+		if boss_broken:
+			_start_knockback(dir, heavy)
+			_shake(dir, 0.06, 8)
+			_update_hp_bar()
+			return
+	# 反击/处决：D6 击退 1.6m/14 帧、硬直 50 帧，绕过防连晕与韧性晃动。
+	if opts.has("force_stun_frames"):
+		_release_token(true)
+		_start_knockback_values(dir, float(opts.get("knockback_m", 1.6)),
+			int(opts.get("knockback_frames", 14)))
+		_shake(dir, 0.08, 12)
+		stun_t = int(opts.get("force_stun_frames", 50))
+		state = "hurt"
+		state_t = 0
+		_update_hp_bar()
+		return
+	# 精英/Boss 韧性（D6）：轻击削 10、重击削 25；韧性 >0 时轻击只晃不硬直。
+	if poise_max > 0.0:
+		var poise_dmg := float(opts.get("poise_dmg",
+			CombatConfig.num("poise", "heavy_damage" if heavy else "light_damage", 25.0 if heavy else 10.0)))
+		poise = maxf(0.0, poise - poise_dmg)
+		_start_knockback(dir, heavy)
+		_shake(dir, 0.06 if heavy else 0.035, 8 if heavy else 5)
+		if poise <= 0.0:
+			_release_token(true)
+			stun_t = CombatConfig.integer("poise", "broken_stun_frames", 40)
+			state = "hurt"
+			state_t = 0
+		elif heavy:
+			_release_token(true)
+			stun_t = 20
+			state = "hurt"
+			state_t = 0
+		else:
+			sway_t = 6
+		_update_hp_bar()
 		return
 	_start_knockback(dir, heavy)
 	_shake(dir, 0.06 if heavy else 0.035, 8 if heavy else 5)
 	if is_flying:
+		_release_token(true)
 		state = "hurt"
 		state_t = 0
 		_play_fly_anim("hit")
+		_update_hp_bar()
 		return
 	if break_t > 0 and not heavy:
+		_update_hp_bar()
 		return
 	if chain_age <= CHAIN_WINDOW:
 		chain_n += 1
@@ -460,11 +697,15 @@ func take_hit(dmg: int, dir: Vector3, heavy: bool) -> void:
 	if chain_n >= 4 and not heavy:
 		chain_n = 0
 		break_t = BREAK_FRAMES
+		_release_token(true)
+		_update_hp_bar()
 		return
 	var mult := maxf(0.4, 1.0 - 0.2 * float(chain_n - 1))
 	stun_t = maxi(4, int(round(20.0 * mult)))
+	_release_token(true)
 	state = "hurt"
 	state_t = 0
+	_update_hp_bar()
 
 func _collect_meshes(node: Node) -> void:
 	if node is MeshInstance3D:
@@ -488,6 +729,9 @@ func _start_dissolve() -> void:
 	_dissolved = true
 	if bar != null:
 		bar.visible = false
+	if poise_bar != null:
+		poise_bar.visible = false
+	_release_token(true)
 	var fx = stage.get("fx") if stage != null else null
 	if fx != null:
 		fx.spawn_soul_dissolve(global_position)

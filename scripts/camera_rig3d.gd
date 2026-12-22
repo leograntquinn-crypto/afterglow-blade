@@ -33,6 +33,7 @@ var ground_mask := 1
 var yaw := 0.0
 var pitch := -deg_to_rad(DEFAULT_PITCH_DEG)
 var zoom := 1.0
+var distance_scale := 1.0 # 处决镜头微推（D10.4：16m -> 14.7m）
 var camera: Camera3D
 
 var _zoom_target := 1.0
@@ -219,7 +220,7 @@ func _process(delta: float) -> void:
 func _apply_transform() -> void:
 	if camera == null:
 		return
-	var distance := BASE_DISTANCE * zoom
+	var distance := BASE_DISTANCE * zoom * distance_scale
 	var basis := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
 	var offset := basis * Vector3(0.0, 0.0, 1.0) * distance
 	var pos := _focus + offset

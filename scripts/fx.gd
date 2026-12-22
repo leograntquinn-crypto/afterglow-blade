@@ -338,6 +338,32 @@ func spawn_hit(pos: Vector3, tangent_dir: Vector3, heavy: bool) -> void:
 	spawn_ring(pos, 0.55 if heavy else 0.38, 1.15 if heavy else 0.85,
 		Color(1.0, 0.72, 0.38, 0.9), 2.4 if heavy else 2.0, 0.22)
 
+## 格挡火花：沿用手绘火花贴图与固定池，峰值遵守 A4.6。
+func spawn_block(pos: Vector3, tangent_dir: Vector3, heavy: bool) -> void:
+	for p in _spark_pool:
+		if not p.emitting:
+			p.amount = 16 if heavy else 10
+			p.global_position = pos
+			var look := pos + tangent_dir
+			if pos.distance_squared_to(look) > 0.0001:
+				p.look_at(look, Vector3.UP)
+			p.restart()
+			break
+	spawn_ring(pos, 0.34, 0.78, Color(0.75, 0.88, 1.0, 0.9), 2.0, 0.18)
+
+## 弹反金白火花（D10.2：24 粒、HDR 峰值 2.5）+ 冲击环。
+func spawn_parry(pos: Vector3, tangent_dir: Vector3) -> void:
+	for p in _spark_pool:
+		if not p.emitting:
+			p.amount = 24
+			p.global_position = pos
+			var look := pos + tangent_dir
+			if pos.distance_squared_to(look) > 0.0001:
+				p.look_at(look, Vector3.UP)
+			p.restart()
+			break
+	spawn_ring(pos, 0.42, 1.05, Color(1.0, 0.82, 0.35, 0.95), 2.5, 0.24)
+
 func spawn_ring(pos: Vector3, s0: float, s1: float, tint: Color, peak: float, dur: float) -> void:
 	var slot := _free_billboard()
 	if slot.is_empty():
