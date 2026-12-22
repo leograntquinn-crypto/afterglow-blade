@@ -20,7 +20,7 @@ const DAMAGE := [12, 12, 16]
 const HURT_FRAMES := 12
 const KNOCKBACK := 1.2
 const BODY_RADIUS := 0.3
-const ATTACK_BUFFER := 10
+const ATTACK_BUFFER := 16
 const JUMP_BUFFER := 8
 const MAGNET_RADIUS := 4.0
 const MAGNET_HALF_ANGLE := 60.0
@@ -800,7 +800,7 @@ func _physics_process(delta: float) -> void:
 						_do_hit()
 					if 1 <= state_t and state_t < contact_frame:
 						_magnet_step(delta)
-					if state_t >= contact_frame and buf_attack_age <= ATTACK_BUFFER:
+					if state_t >= 4 and buf_attack_age <= ATTACK_BUFFER:
 						buffered = true
 					if state_t >= cancel_frame and atk_idx < 2 \
 							and (buffered or buf_attack_age <= ATTACK_BUFFER):
@@ -872,26 +872,32 @@ func _physics_process(delta: float) -> void:
 				"counter", "execute":
 					_counter_step(delta)
 				_:
+					var started := false
 					if buf_attack_age <= ATTACK_BUFFER:
+						started = true
 						if not _try_counter_input():
 							start_attack(0)
 							buf_attack_age = 999
-					velocity.x = move_toward(velocity.x, direction.x * MOVE_SPEED, ACCEL * delta)
-					velocity.z = move_toward(velocity.z, direction.z * MOVE_SPEED, ACCEL * delta)
-					if direction.length_squared() > 0.001:
-						visual.rotation.y = lerp_angle(visual.rotation.y, atan2(direction.x, direction.z), minf(TURN_SPEED * delta, 1))
-					if not is_on_floor():
-						_play_anim("jump", 1.5)
-					elif direction.length_squared() > 0.001:
-						var h_speed := Vector2(velocity.x, velocity.z).length()
-						_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED,
-							-1.0, false, knight_blend_recover if cur_anim.begins_with("attack") else 0.12)
-					else:
-						_play_anim("idle", 1.0, -1.0, false,
-							knight_blend_recover if cur_anim.begins_with("attack") else 0.12)
-					if buf_jump_age <= JUMP_BUFFER and is_on_floor():
-						velocity.y = JUMP_SPEED
-						buf_jump_age = 999
+					# Quinn 2026-12-22 实机判按J剑不动：旧代码 start_attack 后继续
+					# 执行移动动画选择，同帧把 attack1 覆盖回 idle，第一刀永远
+					# 看不见（连招段走 attack 分支取消故可见）。出刀帧跳过移动段。
+					if not started:
+						velocity.x = move_toward(velocity.x, direction.x * MOVE_SPEED, ACCEL * delta)
+						velocity.z = move_toward(velocity.z, direction.z * MOVE_SPEED, ACCEL * delta)
+						if direction.length_squared() > 0.001:
+							visual.rotation.y = lerp_angle(visual.rotation.y, atan2(direction.x, direction.z), minf(TURN_SPEED * delta, 1))
+						if not is_on_floor():
+							_play_anim("jump", 1.5)
+						elif direction.length_squared() > 0.001:
+							var h_speed := Vector2(velocity.x, velocity.z).length()
+							_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED,
+								-1.0, false, knight_blend_recover if cur_anim.begins_with("attack") else 0.12)
+						else:
+							_play_anim("idle", 1.0, -1.0, false,
+								knight_blend_recover if cur_anim.begins_with("attack") else 0.12)
+						if buf_jump_age <= JUMP_BUFFER and is_on_floor():
+							velocity.y = JUMP_SPEED
+							buf_jump_age = 999
 	else:
 		velocity.x = 0.0
 		velocity.z = 0.0
@@ -1289,6 +1295,9 @@ func _update_sword_waves(delta: float) -> void:
 
 func start_attack(index: int) -> void:
 	draw_weapon()
+	# 剑未入手不挥砍：出刀瞬间剑近瞬移入手（blend>=0.85，余下3f补齐），
+	# 防第一刀剑还在从悬浮位飞、动画已挥完（Quinn 实机判剑不动叠加因）。
+	weapon_blend = maxf(weapon_blend, 0.85)
 	state = "attack"
 	state_t = 0
 	atk_idx = index

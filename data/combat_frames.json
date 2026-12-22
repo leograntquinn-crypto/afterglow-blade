@@ -164,7 +164,7 @@
     "target_range_m": 12.0
   },
   "weapon_mount": {
-    "draw_frames": 6,
+    "draw_frames": 3,
     "enabled": true,
     "min_clearance_m": 0.02,
     "sheath_blade_dir_local": [
@@ -172,8 +172,8 @@
       -0.3,
       -0.95
     ],
-    "sheath_delay_frames": 48,
-    "sheath_frames": 16,
+    "sheath_delay_frames": 72,
+    "sheath_frames": 20,
     "sheath_offset_local_m": [
       0.24,
       -0.03,
@@ -206,7 +206,8 @@
     "hover_follow_per_sec": 9.0,
     "hover_arc_interval_sec": 0.9,
     "hover_arc_radius_m": 0.55,
-    "note_hover": "Quinn 2026-12-22 选定悬浮剑：腰挂无论如何穿地/穿身，改右后侧肩高悬浮、刃尖朝上、浮动微旋+残光电弧，战斗飞入手中、0.8s无输入飞回；sheath_*参数保留仅作历史"
+    "note_hover": "Quinn 2026-12-22 选定悬浮剑：腰挂无论如何穿地/穿身，改右后侧肩高悬浮、刃尖朝上、浮动微旋+残光电弧，战斗飞入手中、0.8s无输入飞回；sheath_*参数保留仅作历史",
+    "note_attack_input_fix": "Quinn 2026-12-22 按J剑不动：根因_分支start_attack后移动动画同帧覆盖attack1；剑飞入6f->3f、飞回延迟48->72f/20f平滑，缓冲10->16f且攻击中早按记buffered"
   },
   "wrist_overlay": {
     "axis_local": [
