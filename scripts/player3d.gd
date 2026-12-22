@@ -142,6 +142,11 @@ var _hover_init := false
 var _hover_arc_t := 0.0
 var _prev_sword_tip := Vector3.ZERO
 var _sword_tip_vel := Vector3.ZERO
+# 剑刃拖尾刀光（Quinn 2026-12-22 判扇面刀光与刀脱节）：每帧记录刃根/刃尖
+# 世界坐标生成 ribbon 历史带，刀光就是剑实际扫过的轨迹（同 Boss 历史带法）。
+var _trail: MeshInstance3D
+var _trail_hist: Array = [] # [刃根 Vector3, 刃尖 Vector3, 年龄 sec]，最新在前
+var _trail_arc_t := 0.0
 var _hand_attach: BoneAttachment3D
 var _skel: Skeleton3D
 var _pelvis_bone := -1
@@ -188,6 +193,7 @@ func setup(owner_stage: Node) -> void:
 	normalized.add_child(model)
 	_setup_animation(model)
 	_attach_sword(model)
+	_build_trail()
 	var spring_script := load("res://scripts/spring_bone_runtime.gd") as Script
 	spring_runtime = spring_script.new()
 	add_child(spring_runtime)
@@ -673,6 +679,10 @@ func _process(delta: float) -> void:
 	if _wrist_modifier != null:
 		_wrist_modifier.angle_deg = _wrist_angle_deg() if weapon_blend > 0.5 else 0.0
 	_apply_weapon_transform(delta)
+	# 拖尾采样在武器变换落定之后（process_priority=1000，动画/骨骼已更新），
+	# 历史带最新点就是这一帧画面上剑刃的真实位置，不滞后。
+	_sample_trail()
+	_update_trail(delta)
 	# 处决慢镜头按实时帧恢复（规格 D10.4）：15 实时帧 0.3，再 6 实时帧线性回 1.0。
 	if _execute_slow_start_msec > 0:
 		var elapsed_frames := float(Time.get_ticks_msec() - _execute_slow_start_msec) * 60.0 / 1000.0
@@ -1222,11 +1232,12 @@ func _counter_step(_delta: float) -> void:
 			state_t = 0
 
 func _spawn_counter_slash(heavy: bool) -> void:
+	# 刀光本体是剑刃拖尾（_update_trail）；这里只在刃身加一圈电弧点缀，
+	# 位置取当前刃中点，不再独立画扇面（Quinn 判刀光与刀脱节）。
 	var fx = stage.get("fx") if stage != null else null
-	if fx != null:
-		var pos := _sword.global_position if _sword != null else global_position + Vector3.UP * 1.30
-		fx.spawn_slash_basis(pos, _slash_basis(),
-			fx.SPEC_HEAVY if heavy else fx.SPEC_NORMAL, 0.05 if heavy else -1.0)
+	if fx != null and fx.has_method("spawn_arc_wrap"):
+		var mid := (_blade_base() + _sword_tip()) * 0.5
+		fx.spawn_arc_wrap(mid, 0.95 if heavy else 0.75, 0.34 if heavy else 0.26)
 
 func _counter_hit(dmg: int, heavy: bool, kind: String) -> void:
 	if counter_target == null or not is_instance_valid(counter_target) or counter_target.hp <= 0:
@@ -1564,7 +1575,101 @@ func _sword_blade_dir() -> Vector3:
 func _sword_tip() -> Vector3:
 	if _sword == null:
 		return global_position + Vector3.UP * 1.3
-	return _sword.global_position + _sword_blade_dir() * 1.5
+	return _sword.global_position + _sword_blade_dir() * CombatConfig.num("blade_trail", "tip_dist_m", 1.6)
+
+## 刃根（护手外侧）：拖尾带内侧边，贴剑身不含握柄。
+func _blade_base() -> Vector3:
+	if _sword == null:
+		return global_position + Vector3.UP * 1.1
+	return _sword.global_position + _sword_blade_dir() * CombatConfig.num("blade_trail", "base_dist_m", 0.28)
+
+func _build_trail() -> void:
+	_trail = MeshInstance3D.new()
+	_trail.mesh = ImmediateMesh.new()
+	_trail.top_level = true
+	_trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var tm := StandardMaterial3D.new()
+	tm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	tm.vertex_color_use_as_albedo = true
+	tm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tm.no_depth_test = false
+	_trail.material_override = tm
+	add_child(_trail)
+
+## 拖尾激活窗：挥砍段全程（前摇后段起采样，收招前段止），
+## 反击/处决同理。剑未入手（blend<0.5）不采样，防悬浮飞入轨迹乱飘。
+func _trail_active() -> bool:
+	if _sword == null or weapon_blend < 0.5:
+		return false
+	match state:
+		"attack":
+			return state_t >= maxi(2, contact_frame - 8) and state_t <= cancel_frame + 6
+		"counter":
+			return state_t >= 1 and state_t <= _cfg_i("counter_cancel_frame", 18)
+		"execute":
+			return state_t >= 3 and state_t <= _cfg_i("execute_cancel_frame", 34)
+	return false
+
+## 渲染帧采样：武器变换已落定，记录当前刃根/刃尖世界坐标。
+func _sample_trail() -> void:
+	if _trail == null or not _trail_active():
+		return
+	var base := _blade_base()
+	var tip := _sword_tip()
+	# 跳变保护：取消衔接/瞬移时刃尖一帧跳太远就断带，不连出假轨迹。
+	if _trail_hist.size() > 0 and tip.distance_to(_trail_hist[0][1]) > CombatConfig.num("blade_trail", "jump_break_m", 0.85):
+		_trail_hist.clear()
+	_trail_hist.push_front([base, tip, 0.0])
+	# 电弧风格保留：挥砍中周期性在刃中点缠一圈小电弧。
+	_trail_arc_t -= 1.0 / 60.0
+	if _trail_arc_t <= 0.0:
+		_trail_arc_t = CombatConfig.num("blade_trail", "arc_interval_sec", 0.07)
+		var fx = stage.get("fx") if stage != null else null
+		if fx != null and fx.has_method("spawn_arc_wrap"):
+			fx.spawn_arc_wrap((base + tip) * 0.5,
+				CombatConfig.num("blade_trail", "arc_radius_m", 0.55), 0.22)
+
+func _update_trail(delta: float) -> void:
+	if _trail == null:
+		return
+	var life := CombatConfig.num("blade_trail", "life_sec", 0.22)
+	var dt := clampf(delta, 0.0, 0.05)
+	for i in range(_trail_hist.size() - 1, -1, -1):
+		_trail_hist[i][2] += dt
+		if _trail_hist[i][2] > life:
+			_trail_hist.remove_at(i)
+	var im := _trail.mesh as ImmediateMesh
+	im.clear_surfaces()
+	if _trail_hist.size() < 2:
+		return
+	var peak := CombatConfig.num("blade_trail", "peak_alpha", 0.85)
+	# 双层带：外层电蓝宽带（刃根外扩）+ 内层白芯，同一历史轨迹。
+	for layer in 2:
+		im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i in _trail_hist.size():
+			var h = _trail_hist[i]
+			var fade := clampf(1.0 - h[2] / life, 0.0, 1.0)
+			fade *= fade
+			var base_p: Vector3 = h[0]
+			var tip_p: Vector3 = h[1]
+			if layer == 0:
+				# 外层：沿刃向两端各外扩 12%，电蓝、低 alpha
+				var dir := (tip_p - base_p)
+				var ext := dir * 0.12
+				im.surface_set_color(Color(0.30, 0.62, 1.0, peak * 0.38 * fade))
+				im.surface_add_vertex(base_p - ext)
+				im.surface_set_color(Color(0.45, 0.80, 1.0, peak * 0.55 * fade))
+				im.surface_add_vertex(tip_p + ext)
+			else:
+				# 内层白芯：刃根 35%→刃尖，贴剑身亮线
+				var core_base := base_p.lerp(tip_p, 0.35)
+				im.surface_set_color(Color(0.75, 0.92, 1.0, peak * 0.55 * fade))
+				im.surface_add_vertex(core_base)
+				im.surface_set_color(Color(1.0, 1.0, 1.0, peak * fade))
+				im.surface_add_vertex(tip_p)
+		im.surface_end()
 
 func _track_sword_tip(delta: float) -> void:
 	if _sword == null or delta <= 0.0:
@@ -1609,20 +1714,13 @@ func _slash_basis() -> Basis:
 	return Basis(x_axis, normal, blade)
 
 func _spawn_slash_fx() -> void:
-	# FX v1 刀光（规格 A4.1/A4.2/D7）：VfxSpec 三段节奏，普通攻击第 5 帧
-	# 开始扫、爆发 0.06s 约第 8 帧扫完，头部过正面与接触帧 6 对齐最亮；
-	# 重击 spec 蓄力 0.10s 超出冻结接触帧窗口，运行时压缩为 0.05s
-	# （帧数据冻结优先，spec 资源保留设计值）。
+	# Quinn 2026-12-22 判扇面刀光与刀脱节（刀挥刀的、刀光展示自己的）：
+	# 旧扇面在接触帧前一帧按未来刃向采样一次性生成、静态悬在空中 0.26s，
+	# 剑却按 0.6s 动作继续挥/收，两者位置必然对不上。
+	# 现在刀光本体=剑刃拖尾历史带（_update_trail 逐帧采样刃根/刃尖），
+	# 这里只在接触帧前给刃身加一圈电弧点缀，第三段更大。
 	var fx = stage.get("fx") if stage != null else null
-	if fx == null:
+	if fx == null or not fx.has_method("spawn_arc_wrap"):
 		return
-	# 刀光中心=握柄、平面=剑刃实际扫掠平面（不再按角色朝向独立画扇面）
-	var pos := _sword.global_position if _sword != null else global_position + Vector3.UP * 1.30
-	var basis := _slash_basis()
-	match atk_idx:
-		0:
-			fx.spawn_slash_basis(pos, basis, fx.SPEC_NORMAL)
-		1:
-			fx.spawn_slash_basis(pos, basis, fx.SPEC_NORMAL2)
-		_:
-			fx.spawn_slash_basis(pos, basis, fx.SPEC_HEAVY, 0.05)
+	var mid := (_blade_base() + _sword_tip()) * 0.5
+	fx.spawn_arc_wrap(mid, 0.95 if atk_idx >= 2 else 0.7, 0.34 if atk_idx >= 2 else 0.26)
