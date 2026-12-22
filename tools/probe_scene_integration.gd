@@ -45,7 +45,7 @@ func _run() -> void:
 	var weather := field.get_node_or_null("Weather")
 	ok(weather != null and weather.get("follow") == play.fighter, "weather follows fighter")
 	# 出生点贴地：fighter 应落在 spawn 区地形高度上并站稳。
-	var spawn_y: float = field.height_at(0.0, 100.0)
+	var spawn_y: float = field.height_at(0.0, 84.0)
 	ok(absf(play.fighter.position.y - spawn_y) < 0.35,
 		"fighter grounded at spawn y=%.3f terrain=%.3f" % [play.fighter.position.y, spawn_y])
 	ok(play.fighter.is_on_floor(), "fighter is_on_floor at spawn")
@@ -59,7 +59,7 @@ func _run() -> void:
 			"enemy grounded at %s y=%.3f terrain=%.3f" % [str(e.position), e.position.y, gy])
 		ok(not e.is_physics_processing(), "enemy dormant physics off")
 	# 走进战斗区范围 → 激活。
-	play.fighter.global_position = Vector3(-40.0, field.height_at(-40.0, 56.0) + 0.1, 56.0)
+	play.fighter.global_position = Vector3(-18.0, field.height_at(-18.0, 48.0) + 0.1, 48.0)
 	play.fighter.velocity = Vector3.ZERO
 	for i in 30:
 		await physics_frame

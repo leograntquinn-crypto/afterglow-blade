@@ -18,7 +18,22 @@ func _setp(obj: Object, name: String, value) -> void:
 func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://env"))
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
+	# Scene-map redesign: procedural night sky instead of flat color
+	# (spec A1.10 air/sky gradient; far peaks silhouette against it).
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.05, 0.07, 0.16)
+	sky_mat.sky_horizon_color = Color(0.30, 0.36, 0.54)
+	sky_mat.sky_curve = 0.09
+	sky_mat.sky_energy_multiplier = 0.85
+	sky_mat.ground_bottom_color = Color(0.08, 0.09, 0.14)
+	sky_mat.ground_horizon_color = Color(0.30, 0.36, 0.54)
+	sky_mat.ground_curve = 0.06
+	sky_mat.sun_angle_max = 12.0
+	sky_mat.sun_curve = 0.04
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.background_color = Color(0.10, 0.10, 0.16)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.42, 0.47, 0.66)
@@ -34,6 +49,8 @@ func _run() -> void:
 	_setp(env, "glow_intensity", 0.6)
 	_setp(env, "glow_bloom", 0.04)
 	_setp(env, "glow_hdr_threshold", 1.0)
+	# Spec C6.2: SOFTLIGHT blend (FX package A4.6 peak caps assume it).
+	_setp(env, "glow_blend_mode", Environment.GLOW_BLEND_MODE_SOFTLIGHT)
 	env.ssao_enabled = true
 	_setp(env, "ssao_radius", 1.2)
 	_setp(env, "ssao_intensity", 1.6)

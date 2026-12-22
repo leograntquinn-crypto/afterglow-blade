@@ -17,7 +17,9 @@ Terrain recipe follows docs/GUIZANG_ABSORPTION_SPEC.md part C1:
   main path (snow mask pressed to 0.2) links spawn -> 3 mob zones -> elite
   -> shrine -> boss; a shallow frozen creek crosses the southern third.
 
-Requires: numpy, pillow, OpenEXR (pip). Run from the repo root:
+Requires: numpy, pillow. The EXR is written by a minimal uncompressed
+scanline writer below (single float R channel), so OpenEXR is not needed.
+Run from the repo root:
   python3 tools/gen_field_v5.py
 Outputs are committed once; do not regenerate casually (heights are baked).
 """
@@ -118,18 +120,38 @@ def build_height(layout):
     X, Z = np.meshgrid(xs, xs)  # rows = z, cols = x
 
     # Base rolling snowfield + gentle east rise (grass slope side).
-    H = (fbm(X, Z, 0.012, 4, SEED) - 0.5) * 4.0
+    H = (fbm(X, Z, 0.012, 4, SEED) - 0.5) * 3.4
     H += (fbm(X, Z, 0.045, 3, SEED + 7) - 0.5) * 0.8
-    H += sstep(-110.0, 110.0, X) * 1.8 - 0.9
+    H += sstep(-110.0, 110.0, X) * 1.4 - 0.7
 
-    # Foothill ring: square distance beyond the walkable core.
+    # Foothill ring: square distance beyond the walkable core. Scene-map
+    # redesign: ring starts closer and rises steeper, with a ridged-noise
+    # component so the silhouette reads as crags, not smooth dunes.
     d_sq = np.maximum(np.abs(X), np.abs(Z))
-    s = sstep(106.0, 156.0, d_sq)
+    s = sstep(104.0, 150.0, d_sq)
+    crag = 1.0 - np.abs(fbm(X, Z, 0.02, 3, SEED + 53) * 2.0 - 1.0)
     ridge = 26.0 + (fbm(X, Z, 0.008, 3, SEED + 31) - 0.5) * 14.0 \
         + (fbm(X, Z, 0.03, 3, SEED + 47) - 0.5) * 10.0 \
+        + (crag - 0.55) * 9.0 \
         + (fbm(X, Z, 0.06, 2, SEED + 59) - 0.5) * 6.0
     ridge = np.clip(ridge, 18.0, 35.0)
     H = H * (1 - s) + ridge * s
+
+    # Landmark landforms (scene-map redesign): shrine altar terrace and the
+    # boss arena rim, so both read as places, not flat discs. Zone flattening
+    # below levels the discs themselves at the raised height; the boss rim
+    # sits outside the zone radius with a gap on the south entrance side.
+    by_id = {zn["id"]: zn for zn in layout["zones"]}
+    sx, sz = by_id["shrine"]["center"]
+    d_shrine = np.hypot(X - sx, Z - sz)
+    H += 0.85 * (1.0 - sstep(10.0, 19.0, d_shrine))
+    bx, bz = by_id["boss"]["center"]
+    d_boss = np.hypot(X - bx, Z - bz)
+    rim = np.exp(-((d_boss - 25.5) ** 2) / (2 * 2.6 ** 2))
+    entrance_gap = sstep(6.0, 13.0, np.hypot(X - (bx - 4), Z - (bz + 24)))
+    H += 1.5 * rim * entrance_gap * (0.75 + 0.5 * fbm(X, Z, 0.08, 2, SEED + 97))
+    px, pz = by_id["spawn"]["center"]
+    H += 0.35 * (1.0 - sstep(7.0, 15.0, np.hypot(X - px, Z - pz)))
 
     # Combat-zone flattening: smooth-min union field (k=3m) drives a shared
     # edge; each zone blends toward its own center height + micro relief.
@@ -150,16 +172,30 @@ def build_height(layout):
         target = H[zi, xi] + micro
         H = H * (1 - w) + target * w
 
-    # Main path: even out (blend toward a heavily smoothed copy of itself).
+    # Main path: even out (blend toward a heavily smoothed copy of itself)
+    # and press a shallow trampled trough so the route reads in silhouette.
     d_path = polyline_dist(X, Z, layout["path"])
     Hsmooth = blur3x(H, passes=10)
-    w_path = (1.0 - sstep(2.0, 6.0, d_path)) * 0.55
+    w_path = (1.0 - sstep(2.0, 6.0, d_path)) * 0.6
     H = H * (1 - w_path) + Hsmooth * w_path
+    H -= 0.07 * (1.0 - sstep(1.2, 3.2, d_path))
 
-    # Frozen creek: shallow carve.
+    # Frozen creek (scene-map redesign): flat ice bed, raised levee banks,
+    # and a causeway where the main path crosses (carve fades out on the
+    # path so the crossing is walkable ice, not a ditch across the route).
     d_creek = polyline_dist(X, Z, layout["creek"])
-    carve = layout["creek_depth_m"] * (1.0 - sstep(2.0, 8.5, d_creek))
-    H = H - carve
+    bed = 1.0 - sstep(2.6, 6.0, d_creek)
+    # Keep creek carve/levee out of combat discs (mob2 sits on the north
+    # bank; its flattened disc must stay <= 12deg per spec C1).
+    zone_fade = np.ones_like(X)
+    for zn in layout["zones"]:
+        dz = np.hypot(X - zn["center"][0], Z - zn["center"][1])
+        zone_fade = np.minimum(zone_fade, sstep(zn["radius"] - 1.0,
+                                                zn["radius"] + 5.0, dz))
+    causeway = sstep(2.2, 6.5, d_path) * zone_fade
+    H = H - layout["creek_depth_m"] * bed * causeway
+    levee = np.exp(-((d_creek - 6.8) ** 2) / (2 * 1.7 ** 2))
+    H += 0.38 * levee * causeway * (0.7 + 0.6 * fbm(X, Z, 0.09, 2, SEED + 103))
     return H, X, Z, step
 
 
@@ -197,15 +233,40 @@ def validate_height(H, layout, step):
 
 
 def write_exr(H, path):
-    import OpenEXR
-    import Imath
+    """Minimal uncompressed scanline EXR, single float32 R channel.
+
+    Written by hand so the tool needs no OpenEXR install; Godot's tinyexr
+    loader reads this layout (verified by FIELDV5 probe + height_at checks).
+    """
+    import struct
     v = ((H - HEIGHT_OFFSET) / HEIGHT_SCALE).astype(np.float32)
-    header = OpenEXR.Header(v.shape[1], v.shape[0])
-    header["channels"] = {"R": Imath.Channel(Imath.PixelType(Imath.PixelType.FLOAT))}
-    header["compression"] = Imath.Compression(Imath.Compression.ZIP_COMPRESSION)
-    out = OpenEXR.OutputFile(path, header)
-    out.writePixels({"R": v.tobytes()})
-    out.close()
+    h, w = v.shape
+
+    def attr(name, typ, payload):
+        return name.encode() + b"\0" + typ.encode() + b"\0" \
+            + struct.pack("<i", len(payload)) + payload
+
+    chlist = b"R\0" + struct.pack("<i", 2) + b"\0\0\0\0" \
+        + struct.pack("<ii", 1, 1) + b"\0"
+    header = struct.pack("<II", 20000630, 2)
+    header += attr("channels", "chlist", chlist)
+    header += attr("compression", "compression", b"\0")  # NO_COMPRESSION
+    header += attr("dataWindow", "box2i", struct.pack("<4i", 0, 0, w - 1, h - 1))
+    header += attr("displayWindow", "box2i", struct.pack("<4i", 0, 0, w - 1, h - 1))
+    header += attr("lineOrder", "lineOrder", b"\0")
+    header += attr("pixelAspectRatio", "float", struct.pack("<f", 1.0))
+    header += attr("screenWindowCenter", "v2f", struct.pack("<2f", 0.0, 0.0))
+    header += attr("screenWindowWidth", "float", struct.pack("<f", 1.0))
+    header += b"\0"
+    row_bytes = w * 4
+    chunk_size = 8 + row_bytes
+    offsets = [len(header) + 8 * h + i * chunk_size for i in range(h)]
+    with open(path, "wb") as f:
+        f.write(header)
+        f.write(struct.pack("<%dQ" % h, *offsets))
+        for y in range(h):
+            f.write(struct.pack("<ii", y, row_bytes))
+            f.write(v[y].tobytes())
     print(f"wrote {path} ({os.path.getsize(path)} bytes), value range "
           f"{v.min():.3f}..{v.max():.3f}")
 
@@ -224,7 +285,7 @@ def build_splat(layout, H):
     A = np.full_like(X, 0.04)
 
     # Dry-grass slope sector (east; painted first, rock/path override it).
-    d = np.hypot(X - 100, Z - 0) + wob
+    d = np.hypot(X - 88, Z + 8) + wob
     w = 1.0 - sstep(78, 100, d)
     A = A * (1 - w) + 0.88 * w
     R = R * (1 - w * 0.8) + 0.35 * (w * 0.8)
@@ -232,26 +293,46 @@ def build_splat(layout, H):
     gp = sstep(0.62, 0.75, fbm(X, Z, 0.02, 3, SEED + 149)) \
         * sstep(120.0, 90.0, np.maximum(np.abs(X), np.abs(Z)))
     A = A * (1 - gp * 0.5) + 0.40 * (gp * 0.5)
-    # Rocky ground: stone zone discs (mob3 / elite / shrine aprons, boss ring).
-    for cx, cz, r in [(-52, -30, 30), (58, -30, 30), (30, -60, 26), (0, -84, 27)]:
+    # Rocky ground: discs under the rock-dominant zones (from layout).
+    rock_discs = []
+    for zn in layout["zones"]:
+        if zn["id"] in ("mob3", "elite", "shrine", "boss"):
+            rock_discs.append((zn["center"][0], zn["center"][1], zn["radius"] + 7))
+        elif zn["id"] in ("mob1", "mob2"):
+            rock_discs.append((zn["center"][0], zn["center"][1], zn["radius"] + 3))
+    for cx, cz, r in rock_discs:
         d = np.hypot(X - cx, Z - cz) + wob
         w = 1.0 - sstep(r - 6, r + 2, d)
-        G = G * (1 - w) + 0.90 * w
-        R = R * (1 - w * 0.85) + 0.30 * (w * 0.85)
+        G = G * (1 - w) + 0.62 * w
+        R = R * (1 - w * 0.7) + 0.55 * (w * 0.7)
         B = B * (1 - w * 0.5) + 0.25 * (w * 0.5)
     # Frozen creek bed: frozen dirt, wet -> no snow.
     d_creek = polyline_dist(X, Z, layout["creek"]) + wob * 0.5
     w = 1.0 - sstep(3.5, 9.0, d_creek)
     B = B * (1 - w) + 0.95 * w
-    R = R * (1 - w) + 0.08 * w
+    R = R * (1 - w) + 0.03 * w
     A = A * (1 - w) + 0.02 * w
     # Main path: trampled snow -> frozen dirt, snow bias pressed to 0.2.
     d_path = polyline_dist(X, Z, layout["path"]) + wob * 0.5
-    w = 1.0 - sstep(2.2, 5.5, d_path)
-    B = B * (1 - w) + 0.85 * w
-    R = R * (1 - w) + 0.20 * w
+    w = 1.0 - sstep(1.5, 3.6, d_path)
+    B = B * (1 - w) + 0.52 * w
+    R = R * (1 - w) + 0.48 * w
     G = G * (1 - w * 0.5) + 0.12 * (w * 0.5)
     A = A * (1 - w) + 0.03 * w
+    # Prop grounding discs (scene-map redesign): trampled dirt/snow-melt
+    # ring under every placed prop so models sit IN the ground instead of
+    # on it. Radius by category; edge wobbled by the same noise field.
+    disc_r = {"torii": 3.4, "torii_broken": 3.2, "stone_lanterns": 1.5,
+              "campfires": 2.0, "stone_groups": 2.8, "dead_trees": 1.7,
+              "rubble_patches": 2.4}
+    for cat, radius in disc_r.items():
+        for entry in layout["props"].get(cat, []):
+            ex, ez = entry["pos"]
+            d = np.hypot(X - ex, Z - ez) + wob * 0.35
+            w = (1.0 - sstep(radius * 0.45, radius, d)) * 0.55
+            B = B * (1 - w) + 0.44 * w
+            R = R * (1 - w) + 0.45 * w
+            A = A * (1 - w * 0.7) + 0.05 * (w * 0.7)
     # Slope / altitude rules from the heightfield (resampled to splat grid).
     Hs = np.asarray(Image.fromarray(H.astype(np.float32)).resize((n, n),
                                                                  Image.BILINEAR))
