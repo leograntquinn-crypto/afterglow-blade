@@ -282,6 +282,30 @@ func spawn_slash_spec(pos: Vector3, yaw: float, spec: VfxSpec, flip := false,
 		"charge": charge, "burst": spec.burst, "residual": spec.residual,
 		"ink_residual": spec.residual * 1.9})
 
+## 斩击弧（对齐实际剑刃扫掠平面）：basis 局部 +Z=剑刃方向、+Y=扫掠平面法线、
+## +X=扫掠方向，扇面中心线与剑刃重合，不再独立画在身前（Quinn 判刀光与刀错位）。
+func spawn_slash_basis(pos: Vector3, basis: Basis, spec: VfxSpec,
+		charge_override := -1.0) -> void:
+	var slot: Dictionary = {}
+	for s in _slash_pool:
+		if not s.busy:
+			slot = s
+			break
+	if slot.is_empty():
+		return
+	slot.busy = true
+	var root: Node3D = slot.root
+	root.visible = true
+	root.global_transform = Transform3D(
+		basis.orthonormalized().scaled(Vector3(spec.radius, 1.0, spec.radius)), pos)
+	slot.mat.set_shader_parameter("tint", spec.tint)
+	slot.mat.set_shader_parameter("peak", spec.peak)
+	slot.ink_mat.set_shader_parameter("tint", Color(0.05, 0.03, 0.08, 0.42))
+	var charge: float = charge_override if charge_override >= 0.0 else spec.charge
+	_active.append({"kind": "slash", "slot": slot, "t": 0.0,
+		"charge": charge, "burst": spec.burst, "residual": spec.residual,
+		"ink_residual": spec.residual * 1.9})
+
 ## 敌人预警扇形（A4.4）：贴地跟随敌人朝向，progress 在 dur 末到达边缘=判定帧。
 ## tint 可格挡橙 (1.0,0.55,0.2) / 不可格挡红紫 (0.95,0.15,0.45)，峰值 1.6。
 func spawn_telegraph(follow: Node3D, radius: float, tint: Color, dur: float) -> void:

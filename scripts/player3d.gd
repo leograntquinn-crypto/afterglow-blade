@@ -94,7 +94,9 @@ var atk2_from := ATTACK2_PLAY_FROM
 # 峰值对齐接触帧 6）与前摇慢/打击快/收招慢速度曲线。Quinn 2026-12-22 判
 # 「没有动作」后修复：旧版 combo 4.6 倍速 + 同名片段不重启 + 0.12s 混合。
 var knight_mode := false
-var knight_atk_from := [0.347, 0.78, 1.047] # downward/horizontal/backhand（普攻过头下劈，背视角剪影最大）
+# 起播相位按刃向扫描对齐（tools/probe_clip_scan.gd）：接触帧 6 时刃向朝前峰值
+# downward t≈0.90 / horizontal t≈1.00 / backhand t≈1.10，前摇 6f×1.6 倍速推进 0.16s。
+var knight_atk_from := [0.74, 0.84, 0.94]
 var knight_atk_speeds := [1.6, 2.4, 1.2] # f0-5 前摇 / f6-11 打击 / f12-21 收招（Quinn判看不见，再放慢）
 var magnet_target: Node3D
 var magnet_remaining := 0.0
@@ -118,7 +120,10 @@ var weapon_target := 0.0
 var _weapon_idle_frames := 0
 var _sword: Node3D
 var _sword_scale := 1.0
+var _sword_scale_vec := Vector3.ONE
 var _sword_rot_deg := Vector3.ZERO
+var _prev_sword_tip := Vector3.ZERO
+var _sword_tip_vel := Vector3.ZERO
 var _hand_attach: BoneAttachment3D
 var _skel: Skeleton3D
 var _pelvis_bone := -1
@@ -143,12 +148,24 @@ func setup(owner_stage: Node) -> void:
 	add_child(visual)
 	var model := (load(model_path) as PackedScene).instantiate() as Node3D
 	var bounds: Array = []
-	stage._mesh_bounds(model, Transform3D.IDENTITY, bounds)
+	_model_bounds(model, Transform3D.IDENTITY, bounds)
 	var box: AABB = bounds[0]
 	var factor := 1.7 / box.size.y
+	# XZ 按髋骨对齐原点：AABB 居中会把披风/武器算进去，整模型后移约 0.5m，
+	# 握柄落在屁股后面（Quinn 判刀在屁股后面晃的另一半根因）。
+	var center_xz := Vector2(box.get_center().x, box.get_center().z)
+	var model_skels := model.find_children("*", "Skeleton3D", true, false)
+	if not model_skels.is_empty():
+		var mskel := model_skels[0] as Skeleton3D
+		for hip_name in ["Hips", "Hip", "Pelvis"]:
+			var hip_idx := mskel.find_bone(hip_name)
+			if hip_idx >= 0:
+				var hip_origin := mskel.get_bone_global_rest(hip_idx).origin
+				center_xz = Vector2(hip_origin.x, hip_origin.z)
+				break
 	var normalized := Node3D.new()
 	normalized.scale = Vector3.ONE * factor
-	normalized.position = Vector3(-box.get_center().x, -box.position.y, -box.get_center().z) * factor
+	normalized.position = Vector3(-center_xz.x, -box.position.y, -center_xz.y) * factor
 	visual.add_child(normalized)
 	normalized.add_child(model)
 	_setup_animation(model)
@@ -255,10 +272,28 @@ func _update_counter_prompt() -> void:
 			_counter_prompt.global_position = counter_target.global_position + Vector3.UP * 2.35
 
 ## S2 素体无武器网格：单刃长剑独立资产挂 socket_weapon.R（攻击可读性返工 2026-12-22）。
-## 剑本地空间：握柄中心原点、刃沿 +Y、刃口朝 +Z；挂载旋转由截帧校准。
+## 剑本地空间：原点在护手、刃沿 -Z（Blade AABB z -0.73..-0.02 实测）、握柄沿 +Z。
 const SWORD_MODEL := "res://art/models/hero_sword.glb"
 const SWORD_ROT_DEG := Vector3(0.0, 0.0, 0.0)
 const SWORD_POS := Vector3(0.0, 0.0, 0.0)
+
+## 模型包围盒（排除自带武器/盾网格，避免居中/身高被武器撑大）。
+func _model_bounds(node: Node, transform_from_root: Transform3D, bounds: Array) -> void:
+	var local := transform_from_root
+	if node is Node3D:
+		local = transform_from_root * (node as Node3D).transform
+	if node is MeshInstance3D and not ("Sword" in node.name or "Shield" in node.name):
+		var mesh_node := node as MeshInstance3D
+		if mesh_node.mesh:
+			var aabb := mesh_node.get_aabb()
+			for i in range(8):
+				var point := local * aabb.get_endpoint(i)
+				if bounds.is_empty():
+					bounds.append(AABB(point, Vector3.ZERO))
+				else:
+					bounds[0] = (bounds[0] as AABB).expand(point)
+	for child in node.get_children():
+		_model_bounds(child, local, bounds)
 
 func _attach_sword(model: Node) -> void:
 	# Quinn 2026-12-22: 角色暂不带武器，武器之后额外生成；weapon_mount.enabled=true 恢复
@@ -282,9 +317,14 @@ func _attach_sword(model: Node) -> void:
 	skel.add_child(attach)
 	var sword := (load(SWORD_MODEL) as PackedScene).instantiate() as Node3D
 	if socket_bone == "handslot.r":
-		_sword_scale = 2.4 # 刃长 0.71m 放大到约 1.7m（Quinn判普攻看不见，细剑在16m镜头下不可读）
-		_sword_rot_deg = Vector3.ZERO
-	sword.scale = Vector3.ONE * _sword_scale
+		# KayKit handslot 约定刃沿 +Y（自带 1H_Sword AABB y -0.37..1.41 实测），
+		# hero_sword 刃沿 -Z：绕 X 转 +90° 把 -Z 映射到 +Y，否则剑刃指向错误轴
+		# （Quinn 判「刀在屁股后面晃、刀光在前面」根因）。
+		# 非均匀缩放加宽剑身（本地 X 宽/Y 厚/Z 长），16m 镜头下可读。
+		_sword_scale = 2.4
+		_sword_scale_vec = Vector3(6.0, 3.0, 2.4)
+		_sword_rot_deg = Vector3(90.0, 0.0, 0.0)
+	sword.scale = _sword_scale_vec
 	sword.rotation_degrees = _sword_rot_deg
 	sword.position = SWORD_POS
 	attach.add_child(sword)
@@ -390,10 +430,14 @@ func _sheath_transform() -> Transform3D:
 	var scale := 1.0
 	if _hand_attach != null:
 		scale = _hand_attach.global_transform.basis.get_scale().x
+	# 剑本地 -Z=刃向：z 轴取 -blade_world；各轴带剑自身缩放，
+	# 否则收刀时剑缩回原尺寸、拔刀插值中途涨大。
 	var z_axis := -blade_world
 	var x_axis := Vector3.UP.cross(z_axis).normalized()
 	var y_axis := z_axis.cross(x_axis).normalized()
-	return Transform3D(Basis(x_axis * scale, y_axis * scale, z_axis * scale), origin)
+	return Transform3D(Basis(x_axis * _sword_scale_vec.x * scale,
+		y_axis * _sword_scale_vec.y * scale,
+		z_axis * _sword_scale_vec.z * scale), origin)
 
 func _apply_weapon_transform() -> void:
 	if _sword == null or _hand_attach == null:
@@ -401,12 +445,12 @@ func _apply_weapon_transform() -> void:
 	if weapon_blend >= 0.999:
 		_sword.position = SWORD_POS
 		_sword.rotation_degrees = _sword_rot_deg
-		_sword.scale = Vector3.ONE * _sword_scale
+		_sword.scale = _sword_scale_vec
 		return
 	var hand_xf := _hand_attach.global_transform * Transform3D(
 		Basis.from_euler(Vector3(deg_to_rad(_sword_rot_deg.x),
 			deg_to_rad(_sword_rot_deg.y), deg_to_rad(_sword_rot_deg.z))).scaled(
-			Vector3.ONE * _sword_scale), SWORD_POS)
+			_sword_scale_vec), SWORD_POS)
 	var w := weapon_blend * weapon_blend * (3.0 - 2.0 * weapon_blend)
 	_sword.global_transform = _sheath_transform().interpolate_with(hand_xf, w)
 
@@ -784,6 +828,7 @@ func _physics_process(delta: float) -> void:
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
 	_update_weapon_mount()
+	_track_sword_tip(delta)
 	var glow_e := 0.0
 	if state == "attack" and state_t >= 3 and state_t <= 9:
 		glow_e = 1.8 * sin(PI * float(state_t - 3) / 6.0)
@@ -1102,8 +1147,9 @@ func _counter_step(_delta: float) -> void:
 func _spawn_counter_slash(heavy: bool) -> void:
 	var fx = stage.get("fx") if stage != null else null
 	if fx != null:
-		fx.spawn_slash_spec(global_position + Vector3.UP * 1.30, visual.rotation.y,
-			fx.SPEC_HEAVY if heavy else fx.SPEC_NORMAL, false, 0.05 if heavy else -1.0)
+		var pos := _sword.global_position if _sword != null else global_position + Vector3.UP * 1.30
+		fx.spawn_slash_basis(pos, _slash_basis(),
+			fx.SPEC_HEAVY if heavy else fx.SPEC_NORMAL, 0.05 if heavy else -1.0)
 
 func _counter_hit(dmg: int, heavy: bool, kind: String) -> void:
 	if counter_target == null or not is_instance_valid(counter_target) or counter_target.hp <= 0:
@@ -1429,6 +1475,59 @@ func _shake(dir: Vector3, amp: float, frames: int) -> void:
 	shake_amp = amp
 	shake_t = frames
 
+## 剑刃世界方向（本地 -Z）与剑尖速度：刀光平面由此对齐实际挥砍。
+func _sword_blade_dir() -> Vector3:
+	if _sword == null:
+		return forward()
+	return (-_sword.global_transform.basis.z).normalized()
+
+func _sword_tip() -> Vector3:
+	if _sword == null:
+		return global_position + Vector3.UP * 1.3
+	return _sword.global_position + _sword_blade_dir() * 1.5
+
+func _track_sword_tip(delta: float) -> void:
+	if _sword == null or delta <= 0.0:
+		return
+	var tip := _sword_tip()
+	if _prev_sword_tip != Vector3.ZERO:
+		_sword_tip_vel = (tip - _prev_sword_tip) / delta
+	_prev_sword_tip = tip
+
+## 刀光扇面基：+Z=剑刃、+X=剑尖扫掠方向、+Y=平面法线。
+## 扫掠方向用动画未来 0.08s 的刃向采样（确定性，不依赖帧间速度估计）。
+func _slash_basis() -> Basis:
+	var blade := _sword_blade_dir()
+	var vel := _sword_tip_vel - blade * _sword_tip_vel.dot(blade)
+	if anim_player != null and anim_player.is_playing() and _hand_attach != null:
+		var pos_now := anim_player.current_animation_position
+		var speed_now := anim_player.speed_scale
+		anim_player.seek(pos_now + 0.08, true)
+		if _skel != null:
+			_skel.force_update_transform()
+		_hand_attach.force_update_transform()
+		if _sword != null:
+			_sword.force_update_transform()
+		var blade_future := _sword_blade_dir()
+		anim_player.seek(pos_now, true)
+		anim_player.speed_scale = speed_now
+		if _skel != null:
+			_skel.force_update_transform()
+		_hand_attach.force_update_transform()
+		if _sword != null:
+			_sword.force_update_transform()
+		var sweep := blade_future - blade * blade_future.dot(blade)
+		if sweep.length() > 0.05:
+			vel = sweep
+	if vel.length() < 0.05:
+		vel = forward() - blade * forward().dot(blade)
+	if vel.length() < 0.1:
+		vel = Vector3.UP - blade * blade.y
+	vel = vel.normalized()
+	var normal := blade.cross(vel).normalized()
+	var x_axis := normal.cross(blade).normalized()
+	return Basis(x_axis, normal, blade)
+
 func _spawn_slash_fx() -> void:
 	# FX v1 刀光（规格 A4.1/A4.2/D7）：VfxSpec 三段节奏，普通攻击第 5 帧
 	# 开始扫、爆发 0.06s 约第 8 帧扫完，头部过正面与接触帧 6 对齐最亮；
@@ -1437,11 +1536,13 @@ func _spawn_slash_fx() -> void:
 	var fx = stage.get("fx") if stage != null else null
 	if fx == null:
 		return
-	var pos := global_position + Vector3.UP * 1.30
+	# 刀光中心=握柄、平面=剑刃实际扫掠平面（不再按角色朝向独立画扇面）
+	var pos := _sword.global_position if _sword != null else global_position + Vector3.UP * 1.30
+	var basis := _slash_basis()
 	match atk_idx:
 		0:
-			fx.spawn_slash_spec(pos, visual.rotation.y, fx.SPEC_NORMAL)
+			fx.spawn_slash_basis(pos, basis, fx.SPEC_NORMAL)
 		1:
-			fx.spawn_slash_spec(pos, visual.rotation.y, fx.SPEC_NORMAL2, true)
+			fx.spawn_slash_basis(pos, basis, fx.SPEC_NORMAL2)
 		_:
-			fx.spawn_slash_spec(pos, visual.rotation.y, fx.SPEC_HEAVY, false, 0.05)
+			fx.spawn_slash_basis(pos, basis, fx.SPEC_HEAVY, 0.05)
