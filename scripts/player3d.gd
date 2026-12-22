@@ -2,6 +2,9 @@ extends CharacterBody3D
 ## 3D 玩家；所有帧计数以 60Hz 物理帧运行。
 const MOVE_SPEED := 4.2
 const RUN_CLIP_SPEED := 4.2 # S2 run 按 A 路线重做后自然速度实测 4.20 m/s（4b），播放倍率 = 4.2/4.2 = 1.0，第 1 轮临时补丁就此恢复
+const ATTACK1_PLAY_SPEED := 2.71 # attack1 片段 0.875s、接触帧 6.5@24fps=0.271s；对齐代码 CONTACT_FRAME 6/60=0.1s → 0.271/0.1=2.71，从 0 起播第一刀完整可见
+const ATTACK2_PLAY_SPEED := 5.0
+const ATTACK2_PLAY_FROM := 1.54 # attack2 挥砍峰值 f49@24fps=2.042s；1.54+5.0*0.1=2.04，视觉接触与代码判定帧对齐（旧值 1.0 时判定落在举刀中段）
 const ACCEL := 28.0 # 起步/停步加速度（Fable 指导 ②.1：25–30 m/s²，约 0.15s 到满速/停稳）
 const JUMP_SPEED := 5.2
 const GRAVITY := 15.68
@@ -236,7 +239,9 @@ func _physics_process(delta: float) -> void:
 			if not is_on_floor():
 				_play_anim("jump", 1.5)
 			elif direction.length_squared() > 0.001:
-				_play_anim("run", MOVE_SPEED / RUN_CLIP_SPEED) # B 路线临时同步：播放倍速对齐足速与移速，P1 的 A 路线 4.2m/s 片段到位后回 1.0
+				# 播放倍率随实际水平速度同步，起步/停步加速段脚不滑；满速时 = MOVE_SPEED/RUN_CLIP_SPEED = 1.0
+				var h_speed := Vector2(velocity.x, velocity.z).length()
+				_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED)
 			else:
 				_play_anim("idle", 1.0)
 			if buf_jump_age <= JUMP_BUFFER and is_on_floor():
@@ -260,8 +265,11 @@ func start_attack(index: int) -> void:
 	velocity.x = magnet_dir.x * 1.2
 	velocity.z = magnet_dir.z * 1.2
 	_slash()
-	# 片段本体 5.3s，从挥砍段（约 1.0s 处）起播并加速，让接触帧落在挥砍动作上；判定仍走帧数据。
-	_play_anim("attack1" if index == 0 else "attack2", 5.0, 1.0)
+	# 两段攻击各自的起播点/倍速（见文件头常量注释）；判定仍走帧数据，帧数据未动。
+	if index == 0:
+		_play_anim("attack1", ATTACK1_PLAY_SPEED, 0.0)
+	else:
+		_play_anim("attack2", ATTACK2_PLAY_SPEED, ATTACK2_PLAY_FROM)
 
 func _acquire_target() -> void:
 	magnet_target = null

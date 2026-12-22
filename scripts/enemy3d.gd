@@ -133,6 +133,11 @@ func _setup_asset_model() -> void:
 	var aps := model.find_children("*", "AnimationPlayer", true, false)
 	if not aps.is_empty():
 		anim_player = aps[0] as AnimationPlayer
+		# 循环片段显式设 LOOP_LINEAR：否则播完靠 _play_enemy_anim 每周期带 0.12s 混合重播，步态发糊
+		for loop_name in ["idle", "walk"]:
+			var a := anim_player.get_animation(loop_name)
+			if a:
+				a.loop_mode = Animation.LOOP_LINEAR
 
 func _setup_flying_model() -> void:
 	var capsule := SphereShape3D.new()
@@ -159,6 +164,10 @@ func _setup_flying_model() -> void:
 	var aps := model.find_children("*", "AnimationPlayer", true, false)
 	if not aps.is_empty():
 		anim_player = aps[0] as AnimationPlayer
+		for loop_name in ["hover", "fly"]:
+			var a := anim_player.get_animation(loop_name)
+			if a:
+				a.loop_mode = Animation.LOOP_LINEAR
 	_play_fly_anim("hover")
 
 func _build_hp_bar() -> void:
