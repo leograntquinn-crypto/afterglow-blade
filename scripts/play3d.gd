@@ -353,6 +353,8 @@ func cast_lightning() -> bool:
 		pos = fighter.global_position + fighter.forward() * 4.0
 	pos.y = _ground_y(pos.x, pos.z) + 0.05
 	if fx.spawn_lightning(pos, _lightning_strike):
+		if fighter.has_method("notify_ult"):
+			fighter.notify_ult() # 大招期间保持拔刀手持
 		_ult_cd = CombatConfig.num("ult", "cooldown_sec", 6.0)
 		print("ULT lightning cast at ", pos)
 		return true

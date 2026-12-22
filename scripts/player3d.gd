@@ -101,10 +101,22 @@ var snow_emitter: CPUParticles3D
 var _sword_mats: Array = [] # A4.8 出招剑身发光
 var anim_player: AnimationPlayer
 var cur_anim := ""
+# 武器挂载状态机（业界常规收刀/拔刀）：blend 0=收刀挂左腰，1=手持。
+# 剑节点不换父级，每帧在腰挂/手挂全局变换间插值（_apply_weapon_transform）。
+var weapon_blend := 0.0
+var weapon_target := 0.0
+var _weapon_idle_frames := 0
+var _sword: Node3D
+var _hand_attach: BoneAttachment3D
+var _skel: Skeleton3D
+var _pelvis_bone := -1
+var _wrist_modifier: SkeletonModifier3D
 var bounds_half := 29.25 # 活动边界半宽：竞技场默认 29.25，雪原 play3d 设为 109.25
 
 func setup(owner_stage: Node) -> void:
 	stage = owner_stage
+	# 武器变换要在 AnimationPlayer 与骨骼修饰栈之后应用，_process 排最后。
+	process_priority = 1000
 	collision_layer = 2
 	collision_mask = 1 | 4
 	var shape := CollisionShape3D.new()
@@ -252,6 +264,18 @@ func _attach_sword(model: Node) -> void:
 	sword.rotation_degrees = SWORD_ROT_DEG
 	sword.position = SWORD_POS
 	attach.add_child(sword)
+	_sword = sword
+	_hand_attach = attach
+	_skel = skel
+	_pelvis_bone = skel.find_bone("Pelvis")
+	if _pelvis_bone < 0:
+		_pelvis_bone = skel.find_bone("Hip")
+	# 手腕叠加层修饰器（攻击期间甩腕，见 scripts/wrist_overlay.gd）
+	var wrist_script := load("res://scripts/wrist_overlay.gd") as Script
+	_wrist_modifier = wrist_script.new()
+	var axis_arr: Array = CombatConfig.section("wrist_overlay").get("axis_local", [1.0, 0.0, 0.0])
+	_wrist_modifier.axis_local = Vector3(float(axis_arr[0]), float(axis_arr[1]), float(axis_arr[2]))
+	skel.add_child(_wrist_modifier)
 	# A4.8：剑身材质复制一份开 emission（出招发光），持剑上飘光点 6 粒/秒
 	for mi in sword.find_children("*", "MeshInstance3D", true, false):
 		var mesh_inst := mi as MeshInstance3D
@@ -287,6 +311,107 @@ func _attach_sword(model: Node) -> void:
 		mq.material = fx._particle_material(fx.EMBER_TEX, true, Color(1.1, 1.6, 2.0, 1))
 		motes.mesh = mq
 		attach.add_child(motes)
+
+## ---- 武器挂载：收刀挂腰 / 拔刀手持（参数 data/combat_frames.json weapon_mount 段）----
+## 非战斗（移动/待机）剑挂左腰沿大腿外侧向后，避免走路穿模；
+## 攻击/格挡/反击/处决/大招拔刀手持，战斗结束 0.8s 无输入自动收刀。
+
+func _weapon_cfg_f(key: String, fallback: float) -> float:
+	return CombatConfig.num("weapon_mount", key, fallback)
+
+func draw_weapon() -> void:
+	weapon_target = 1.0
+	_weapon_idle_frames = 0
+
+func notify_ult() -> void:
+	# 大招期间保持手持：拔刀并把收刀计时推迟到大招三段（0.40+0.12+0.80s）之后。
+	draw_weapon()
+	_weapon_idle_frames = -int(CombatConfig.num("ult", "charge_sec", 0.4) * 60.0) - 48
+
+func _update_weapon_mount() -> void:
+	if _sword == null:
+		return
+	var combat_state: bool = state in ["attack", "guard_raise", "block", "block_stagger",
+		"guard_lower", "guard_broken", "counter", "execute", "hurt"]
+	if combat_state:
+		weapon_target = 1.0
+		_weapon_idle_frames = 0
+	elif weapon_target > 0.5:
+		_weapon_idle_frames += 1
+		if _weapon_idle_frames > int(_weapon_cfg_f("sheath_delay_frames", 48.0)):
+			weapon_target = 0.0
+	var frames := _weapon_cfg_f("draw_frames", 6.0) if weapon_target > weapon_blend \
+		else _weapon_cfg_f("sheath_frames", 12.0)
+	weapon_blend = move_toward(weapon_blend, weapon_target, 1.0 / maxf(frames, 1.0))
+
+func _sheath_transform() -> Transform3D:
+	# 腰挂目标：锚点跟随骨盆起伏，朝向跟随角色朝向（不吃骨盆扭转，防剑身扫腿）。
+	var pelvis_global := global_position + Vector3.UP * 0.9
+	if _skel != null and _pelvis_bone >= 0:
+		pelvis_global = _skel.global_transform * _skel.get_bone_global_pose(_pelvis_bone).origin
+	var offset_arr: Array = CombatConfig.section("weapon_mount").get(
+		"sheath_offset_local_m", [0.24, -0.03, 0.03])
+	var dir_arr: Array = CombatConfig.section("weapon_mount").get(
+		"sheath_blade_dir_local", [0.10, -0.30, -0.95])
+	# 角色本地：+X 左、+Y 上、+Z 前（forward() = visual.basis.z）
+	var offset_local := Vector3(float(offset_arr[0]), float(offset_arr[1]), float(offset_arr[2]))
+	var blade_local := Vector3(float(dir_arr[0]), float(dir_arr[1]), float(dir_arr[2])).normalized()
+	var facing := visual.global_transform.basis.orthonormalized()
+	var origin := pelvis_global + facing * offset_local
+	var blade_world := (facing * blade_local).normalized()
+	var scale := 1.0
+	if _hand_attach != null:
+		scale = _hand_attach.global_transform.basis.get_scale().x
+	var z_axis := -blade_world
+	var x_axis := Vector3.UP.cross(z_axis).normalized()
+	var y_axis := z_axis.cross(x_axis).normalized()
+	return Transform3D(Basis(x_axis * scale, y_axis * scale, z_axis * scale), origin)
+
+func _apply_weapon_transform() -> void:
+	if _sword == null or _hand_attach == null:
+		return
+	if weapon_blend >= 0.999:
+		_sword.position = SWORD_POS
+		_sword.rotation_degrees = SWORD_ROT_DEG
+		return
+	var hand_xf := _hand_attach.global_transform * Transform3D(
+		Basis.from_euler(Vector3(deg_to_rad(SWORD_ROT_DEG.x),
+			deg_to_rad(SWORD_ROT_DEG.y), deg_to_rad(SWORD_ROT_DEG.z))), SWORD_POS)
+	var w := weapon_blend * weapon_blend * (3.0 - 2.0 * weapon_blend)
+	_sword.global_transform = _sheath_transform().interpolate_with(hand_xf, w)
+
+## ---- 手腕叠加曲线（参数 data/combat_frames.json wrist_overlay 段）----
+## 相对接触帧的倍率键：+1=蓄力后仰 windup_back_deg，-1=打击下压 snap_down_deg。
+func _wrist_angle_deg() -> float:
+	var contact := -999
+	match state:
+		"attack", "counter":
+			contact = CONTACT_FRAME if state == "attack" else _cfg_i("counter_hit_frame", 6)
+		"execute":
+			var h1 := _cfg_i("execute_hit1_frame", 10)
+			var h2 := _cfg_i("execute_hit2_frame", 22)
+			contact = h1 if absi(state_t - h1) <= absi(state_t - h2) else h2
+		_:
+			return 0.0
+	var rel := float(state_t - contact)
+	var keys: Array = CombatConfig.section("wrist_overlay").get("keys_rel_contact", [])
+	if keys.is_empty():
+		return 0.0
+	var mult := 0.0
+	if rel <= float(keys[0][0]):
+		mult = float(keys[0][1])
+	elif rel >= float(keys[keys.size() - 1][0]):
+		mult = float(keys[keys.size() - 1][1])
+	else:
+		for i in keys.size() - 1:
+			var t0 := float(keys[i][0])
+			var t1 := float(keys[i + 1][0])
+			if rel >= t0 and rel <= t1:
+				mult = lerpf(float(keys[i][1]), float(keys[i + 1][1]), (rel - t0) / (t1 - t0))
+				break
+	if mult >= 0.0:
+		return mult * CombatConfig.num("wrist_overlay", "windup_back_deg", 28.0)
+	return mult * CombatConfig.num("wrist_overlay", "snap_down_deg", 38.0)
 
 func _setup_animation(model: Node) -> void:
 	var players := model.find_children("*", "AnimationPlayer", true, false)
@@ -361,6 +486,10 @@ func _overlay(node: Node, enabled: bool) -> void:
 		_overlay(child, enabled)
 
 func _process(_delta: float) -> void:
+	# 手腕叠加角随攻击阶段走；武器变换在动画/骨骼更新后应用（process_priority=1000）。
+	if _wrist_modifier != null:
+		_wrist_modifier.angle_deg = _wrist_angle_deg() if weapon_blend > 0.5 else 0.0
+	_apply_weapon_transform()
 	# 处决慢镜头按实时帧恢复（规格 D10.4）：15 实时帧 0.3，再 6 实时帧线性回 1.0。
 	if _execute_slow_start_msec > 0:
 		var elapsed_frames := float(Time.get_ticks_msec() - _execute_slow_start_msec) * 60.0 / 1000.0
@@ -560,6 +689,7 @@ func _physics_process(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
+	_update_weapon_mount()
 	var glow_e := 0.0
 	if state == "attack" and state_t >= 3 and state_t <= 9:
 		glow_e = 1.8 * sin(PI * float(state_t - 3) / 6.0)
@@ -654,6 +784,7 @@ func _try_guard_input() -> bool:
 	return true
 
 func start_guard() -> void:
+	draw_weapon()
 	if frame_t - last_guard_press_frame > _cfg_i("parry_empty_penalty_frames", 40) \
 			and empty_raise_count >= _cfg_i("parry_empty_limit", 3):
 		empty_raise_count = 0
@@ -764,6 +895,7 @@ func start_counter_from_window() -> bool:
 	if counter_target == null or not is_instance_valid(counter_target) or counter_target.hp <= 0:
 		close_counter_window()
 		return false
+	draw_weapon()
 	var kind := counter_kind
 	var target := counter_target
 	close_counter_window()
@@ -945,6 +1077,7 @@ func _update_sword_waves(delta: float) -> void:
 	_sword_waves = keep
 
 func start_attack(index: int) -> void:
+	draw_weapon()
 	state = "attack"
 	state_t = 0
 	atk_idx = index
