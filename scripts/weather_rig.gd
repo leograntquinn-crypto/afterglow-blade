@@ -133,7 +133,7 @@ func _process(delta: float) -> void:
 		if wind != null:
 			wind.global_position = focus
 		if mist != null:
-			mist.global_position = Vector3(focus.x, 0.0, focus.z)
+			mist.global_position = Vector3(focus.x, focus.y, focus.z)
 	if _mist_shader != null and mist != null:
 		var mat := (mist.multimesh.mesh as QuadMesh).material as ShaderMaterial
 		if mat != null:
