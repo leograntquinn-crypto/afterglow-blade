@@ -51,3 +51,22 @@
 ## 回滚
 play3d.gd HERO_MODEL 改回 res://art/models/feisun_s2.glb 即恢复原主角；
 S2 文件未删。weapon_mount.enabled 如需关回 false。
+
+## 2026-12-22 修复：Quinn 实机判「没有动作」
+根因（VM 量化探针）：
+1. `start_attack` 调 `_play_anim` 未带 force，同名片段还在播就不重启：
+   连招第 3 刀与 attack2 同名、快速连点时动作不重播，看着像没动作。
+2. combo 三连斩片段 4.6 倍速塞进冻结 22f（0.37s），加 0.12s 动画混合
+   吃掉三分之一，挥刀成残影；16m 镜头下 Q 版骑士本就小、待机幅度小。
+3. Mac Godot 4.6 与 VM 4.7.2 的 FBX 导入差异可能使 BoneMap 未生效、
+   轨道对不上骨骼（VM 无法复现 4.6，此项为防御性修复）。
+修法：
+- 攻击强制重启（force=true）、混合 0.12s→0.03s。
+- 普攻改三段单劈：横斩/反手斩/下劈，起播点=手速峰值-0.22s，
+  速度曲线前摇 2.2x（f0-5）/打击 3.2x（f6-11，峰值对齐接触帧 6）/
+  收招 1.6x（f12-21）。冻结帧数据（22f/接触 6/伤害）未改。
+- Mixamo 动作烘焙为 art/anims/knight_mixamo_lib.res（tools_bake_mixamo.gd），
+  运行时优先加载 .res 绕开 FBX 导入；骨骼名非 GeneralSkeleton 时运行时补改名。
+验收：import exit 0；VERIFY PASS；PLAY VICTORY 75.88s（基线约 74.90）。
+近景视频 ~/workspace/pipeline_test/hero_test2.mp4（960x540，6.0s，
+待机→跑→三连斩→格挡），截帧 captures_knight/knight_sheet_fix.png。

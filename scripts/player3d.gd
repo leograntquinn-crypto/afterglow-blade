@@ -90,6 +90,12 @@ var atk1_speed := ATTACK1_PLAY_SPEED
 var atk1_from := 0.0
 var atk2_speed := ATTACK2_PLAY_SPEED
 var atk2_from := ATTACK2_PLAY_FROM
+# Knight CC0 测试主角（Mixamo 动捕）：三段单劈片段起播点（手速峰值-0.22s，
+# 峰值对齐接触帧 6）与前摇慢/打击快/收招慢速度曲线。Quinn 2026-12-22 判
+# 「没有动作」后修复：旧版 combo 4.6 倍速 + 同名片段不重启 + 0.12s 混合。
+var knight_mode := false
+var knight_atk_from := [0.78, 1.047, 0.347] # horizontal/backhand/downward
+var knight_atk_speeds := [2.2, 3.2, 1.6] # f0-5 前摇 / f6-11 打击 / f12-21 收招
 var magnet_target: Node3D
 var magnet_remaining := 0.0
 var magnet_dir := Vector3.FORWARD
@@ -444,20 +450,40 @@ func _setup_animation(model: Node) -> void:
 	# 三连斩=普攻（attack1 起播段1、attack2 起播段2/3）、待机/跑/格挡 Mixamo，
 	# walk/hit/death/jump 用模型自带片段（同样经 BoneMap 改名）。
 	var skel_check := model.find_children("*", "Skeleton3D", true, false)
-	if not skel_check.is_empty() and (skel_check[0] as Skeleton3D).name == "GeneralSkeleton":
+	if not skel_check.is_empty() and model_path.contains("knight"):
+		knight_mode = true
+		# 轨道路径是 %GeneralSkeleton:...；若导入器版本差异没改名，运行时补改名，
+		# 否则全部 Mixamo 轨道对不上骨骼、模型静止（Mac 4.6 疑似此因）。
+		var kskel := skel_check[0] as Skeleton3D
+		if kskel.name != "GeneralSkeleton":
+			kskel.name = "GeneralSkeleton"
+		kskel.unique_name_in_owner = true
 		var lib := AnimationLibrary.new()
-		var mixamo := {
-			"idle": "res://art/anims/mixamo_idle.fbx",
-			"run": "res://art/anims/mixamo_run.fbx",
-			"block": "res://art/anims/mixamo_block.fbx",
-			"attack1": "res://art/anims/mixamo_combo.fbx",
-			"attack2": "res://art/anims/mixamo_combo.fbx",
-			"downward": "res://art/anims/mixamo_downward.fbx",
-		}
-		for clip_name in mixamo:
-			var src = load(mixamo[clip_name])
-			if src is AnimationLibrary and src.has_animation("mixamo_com"):
-				lib.add_animation(clip_name, src.get_animation("mixamo_com").duplicate())
+		# 优先烘焙好的 .res 库（tools_bake_mixamo.gd 生成），绕开 FBX 导入差异；
+		# .res 缺失时回退逐个 FBX。
+		var baked = load("res://art/anims/knight_mixamo_lib.res")
+		var clip_map := {"idle": "idle", "run": "run", "block": "block",
+			"attack1": "horizontal", "attack2": "backhand", "attack3": "downward",
+			"downward": "downward", "combo": "combo"}
+		if baked is AnimationLibrary:
+			for clip_name in clip_map:
+				if baked.has_animation(clip_map[clip_name]):
+					lib.add_animation(clip_name, baked.get_animation(clip_map[clip_name]).duplicate())
+		else:
+			var mixamo := {
+				"idle": "res://art/anims/mixamo_idle.fbx",
+				"run": "res://art/anims/mixamo_run.fbx",
+				"block": "res://art/anims/mixamo_block.fbx",
+				"attack1": "res://art/anims/mixamo_horizontal.fbx",
+				"attack2": "res://art/anims/mixamo_backhand.fbx",
+				"attack3": "res://art/anims/mixamo_downward.fbx",
+				"downward": "res://art/anims/mixamo_downward.fbx",
+				"combo": "res://art/anims/mixamo_combo.fbx",
+			}
+			for clip_name in mixamo:
+				var src = load(mixamo[clip_name])
+				if src is AnimationLibrary and src.has_animation("mixamo_com"):
+					lib.add_animation(clip_name, src.get_animation("mixamo_com").duplicate())
 		var own := {"walk": "Walking_A", "hit": "Hit_A", "death": "Death_A",
 			"jump": "Jump_Start", "dive": "Dodge_Forward"}
 		for clip_name in own:
@@ -474,10 +500,10 @@ func _setup_animation(model: Node) -> void:
 			var hn := model.find_child(hide_name, true, false)
 			if hn is Node3D:
 				(hn as Node3D).visible = false
-		atk1_speed = 4.6
-		atk1_from = 0.15
-		atk2_speed = 4.6
-		atk2_from = 1.75
+		atk1_speed = knight_atk_speeds[0]
+		atk1_from = knight_atk_from[0]
+		atk2_speed = knight_atk_speeds[0]
+		atk2_from = knight_atk_from[1]
 	for loop_name in ["idle", "walk", "run"]:
 		var a := anim_player.get_animation(loop_name)
 		if a:
@@ -524,7 +550,7 @@ func _pin_root(anim: Animation, skel: Skeleton3D) -> void:
 			var d := v - first
 			anim.track_set_key_value(t, k, first + up * d.dot(up))
 
-func _play_anim(anim_name: String, speed: float, from_time := -1.0, force := false) -> void:
+func _play_anim(anim_name: String, speed: float, from_time := -1.0, force := false, blend := 0.12) -> void:
 	anim_speed = speed
 	if anim_player == null or not anim_player.has_animation(anim_name):
 		return
@@ -532,7 +558,7 @@ func _play_anim(anim_name: String, speed: float, from_time := -1.0, force := fal
 		return
 	cur_anim = anim_name
 	anim_player.speed_scale = speed
-	anim_player.play(anim_name, 0.12)
+	anim_player.play(anim_name, blend)
 	if from_time >= 0.0:
 		anim_player.seek(from_time, true)
 
@@ -652,6 +678,12 @@ func _physics_process(delta: float) -> void:
 		if not _try_dodge_input() and not _try_guard_input():
 			match state:
 				"attack":
+					if knight_mode and anim_player != null:
+						# 前摇慢/打击快/收招慢：峰值手速落在接触帧 6。
+						var phase_speed: float = knight_atk_speeds[0] if state_t < CONTACT_FRAME \
+							else (knight_atk_speeds[1] if state_t < 12 else knight_atk_speeds[2])
+						anim_speed = phase_speed
+						anim_player.speed_scale = phase_speed
 					if (atk_idx < 2 and state_t == 5) or (atk_idx == 2 and state_t == 1):
 						_spawn_slash_fx()
 					if state_t == CONTACT_FRAME:
@@ -1149,10 +1181,14 @@ func start_attack(index: int) -> void:
 	velocity.x = magnet_dir.x * 1.2
 	velocity.z = magnet_dir.z * 1.2
 	# 两段攻击各自的起播点/倍速（见文件头常量注释）；判定仍走帧数据，帧数据未动。
-	if index == 0:
-		_play_anim("attack1", atk1_speed, atk1_from)
+	# force=true 必须：同名片段还在播时不重启会让连招后段/连点看不到动作。
+	if knight_mode:
+		_play_anim("attack" + str(index + 1), knight_atk_speeds[0],
+			knight_atk_from[mini(index, 2)], true, 0.03)
+	elif index == 0:
+		_play_anim("attack1", atk1_speed, atk1_from, true, 0.03)
 	else:
-		_play_anim("attack2", atk2_speed, atk2_from)
+		_play_anim("attack2", atk2_speed, atk2_from, true, 0.03)
 
 func _acquire_target() -> void:
 	magnet_target = null
