@@ -424,10 +424,15 @@ func _sheath_transform() -> Transform3D:
 	var pelvis_global := global_position + Vector3.UP * 0.9
 	if _skel != null and _pelvis_bone >= 0:
 		pelvis_global = _skel.global_transform * _skel.get_bone_global_pose(_pelvis_bone).origin
-	var offset_arr: Array = CombatConfig.section("weapon_mount").get(
-		"sheath_offset_local_m", [0.24, -0.03, 0.03])
-	var dir_arr: Array = CombatConfig.section("weapon_mount").get(
-		"sheath_blade_dir_local", [0.10, -0.30, -0.95])
+	# 骑士剑长 1.74m 且骨盆低，通用参数剑尖扎地 -0.195m（Quinn 截图红框）：
+	# 骑士专用刃向抬平 + 锚点上移，剑尖离地 >5cm（probe_weapon_ground 实测）。
+	var wm := CombatConfig.section("weapon_mount")
+	var offset_arr: Array = wm.get(
+		"knight_sheath_offset_local_m" if knight_mode else "sheath_offset_local_m",
+		[0.24, -0.03, 0.03])
+	var dir_arr: Array = wm.get(
+		"knight_sheath_blade_dir_local" if knight_mode else "sheath_blade_dir_local",
+		[0.10, -0.30, -0.95])
 	# 角色本地：+X 左、+Y 上、+Z 前（forward() = visual.basis.z）
 	var offset_local := Vector3(float(offset_arr[0]), float(offset_arr[1]), float(offset_arr[2]))
 	var blade_local := Vector3(float(dir_arr[0]), float(dir_arr[1]), float(dir_arr[2])).normalized()

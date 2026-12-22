@@ -173,7 +173,18 @@
       0.24,
       -0.03,
       0.03
-    ]
+    ],
+    "knight_sheath_blade_dir_local": [
+      0.1,
+      -0.1,
+      -0.99
+    ],
+    "knight_sheath_offset_local_m": [
+      0.24,
+      0.0,
+      0.03
+    ],
+    "note_knight_sheath": "Quinn 2026-12-22 截图红框收刀剑尖穿地（实测-0.195m）：骑士剑长1.74m/骨盆低，刃向y -0.30->-0.10抬平、锚点y -0.03->0，剑尖离地>5cm"
   },
   "wrist_overlay": {
     "axis_local": [

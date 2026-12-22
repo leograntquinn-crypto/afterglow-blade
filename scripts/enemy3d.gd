@@ -71,6 +71,16 @@ var is_boss_model := false
 var model_path := ""
 var anim_player: AnimationPlayer
 var cur_anim := ""
+# 腐骨兵 Mixamo 攻击升级（2026-12-22）：Zombie 过头劈 / Mutant 横扫交替，
+# BoneMap 重定向（enemy_grunt.glb.import 已配 GeneralSkeleton），起播点/速度
+# 按手速峰值扫描对齐 WINDUP=21f 打击帧（probe_grunt_clip_scan 实测：
+# zombie 峰值 t=1.517、mutant 峰值 t=1.233）。伤害/帧数据不变。
+var _atk_variant := 0
+var _mixamo_atk := false
+const ATK_CLIPS := [
+	{"name": "atk_zombie", "from": 1.05, "windup_speed": 1.33, "recover_speed": 0.85},
+	{"name": "atk_mutant", "from": 0.85, "windup_speed": 1.09, "recover_speed": 0.95},
+]
 var _fly_attack_t := 0.0
 var _home_y := 0.05
 var _flash_mat: StandardMaterial3D
@@ -181,6 +191,39 @@ func _setup_asset_model() -> void:
 			var a := anim_player.get_animation(loop_name)
 			if a:
 				a.loop_mode = Animation.LOOP_LINEAR
+		if model_path.contains("enemy_grunt"):
+			_register_grunt_mixamo(model)
+
+func _register_grunt_mixamo(model: Node) -> void:
+	# 轨道路径 %GeneralSkeleton:...；导入器版本差异没改名时运行时补改名（同骑士法）。
+	var skels := model.find_children("*", "Skeleton3D", true, false)
+	if not skels.is_empty():
+		var skel := skels[0] as Skeleton3D
+		if skel.name != "GeneralSkeleton":
+			skel.name = "GeneralSkeleton"
+		skel.unique_name_in_owner = true
+	# 优先烘焙 .res 库绕开 FBX 导入差异，缺失时回退逐个 FBX（同骑士法）。
+	var lib := AnimationLibrary.new()
+	var baked = load("res://art/anims/grunt_mixamo_lib.res")
+	if baked is AnimationLibrary:
+		for clip in ATK_CLIPS:
+			if baked.has_animation(clip["name"]):
+				lib.add_animation(clip["name"], baked.get_animation(clip["name"]).duplicate())
+	else:
+		var fbx := {"atk_zombie": "res://art/anims/mixamo_zombie.fbx",
+			"atk_mutant": "res://art/anims/mixamo_mutant.fbx"}
+		for clip_name in fbx:
+			var src = load(fbx[clip_name])
+			if src is AnimationLibrary and src.has_animation("mixamo_com"):
+				lib.add_animation(clip_name, src.get_animation("mixamo_com").duplicate())
+	if lib.get_animation_list().is_empty():
+		return
+	var existing := anim_player.get_animation_library("")
+	for clip_name in lib.get_animation_list():
+		if existing.has_animation(clip_name):
+			existing.remove_animation(clip_name)
+		existing.add_animation(clip_name, lib.get_animation(clip_name))
+	_mixamo_atk = true
 
 func _setup_flying_model() -> void:
 	var capsule := SphereShape3D.new()
@@ -437,6 +480,7 @@ func _ground_ai(delta: float) -> void:
 					state = "atk"
 					state_t = 0
 					struck = false
+					_atk_variant += 1
 				else:
 					state = "circle"
 			elif distance > HIT_RANGE and (token_available or distance > CombatConfig.num("attack_tokens", "circle_max_radius_m", 5.0)):
@@ -573,12 +617,25 @@ func _play_enemy_anim(name: String, blend := 0.12) -> void:
 func _sync_asset_anim() -> void:
 	if anim_player == null:
 		return
+	if state != "atk":
+		anim_player.speed_scale = 1.0
 	match state:
 		"walk", "move", "circle":
 			_play_enemy_anim("walk")
 		"atk":
-			# 攻击混合缩短：0.12s 混合会吃掉举剑蓄力的开头（可读性返工 2026-12-22）
-			_play_enemy_anim("attack" if anim_player.has_animation("attack") else "atk", 0.06)
+			if _mixamo_atk:
+				var clip: Dictionary = ATK_CLIPS[_atk_variant % ATK_CLIPS.size()]
+				if state_t == 0:
+					# 交替变体；seek 到蓄力段起点，手速峰值对齐 WINDUP 打击帧
+					cur_anim = clip["name"]
+					anim_player.play(clip["name"], 0.06)
+					anim_player.seek(float(clip["from"]), true)
+					anim_player.speed_scale = float(clip["windup_speed"])
+				elif state_t == WINDUP:
+					anim_player.speed_scale = float(clip["recover_speed"])
+			else:
+				# 攻击混合缩短：0.12s 混合会吃掉举剑蓄力的开头（可读性返工 2026-12-22）
+				_play_enemy_anim("attack" if anim_player.has_animation("attack") else "atk", 0.06)
 		"hurt":
 			_play_enemy_anim("hit")
 		"down", "fall":

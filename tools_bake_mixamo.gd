@@ -24,4 +24,21 @@ func _init() -> void:
 			printerr("BAKE FAIL ", clip_name, " src=", src)
 	var err := ResourceSaver.save(lib, "res://art/anims/knight_mixamo_lib.res")
 	print("BAKE save err=", err)
+	# 腐骨兵攻击升级（2026-12-22）：Zombie 过头劈 / Mutant 横扫
+	var grunt_sources := {
+		"atk_zombie": "res://art/anims/mixamo_zombie.fbx",
+		"atk_mutant": "res://art/anims/mixamo_mutant.fbx",
+	}
+	var glib := AnimationLibrary.new()
+	for clip_name in grunt_sources:
+		var gsrc = load(grunt_sources[clip_name])
+		if gsrc is AnimationLibrary and gsrc.has_animation("mixamo_com"):
+			var ga: Animation = gsrc.get_animation("mixamo_com").duplicate()
+			glib.add_animation(clip_name, ga)
+			print("BAKE grunt ", clip_name, " len=", snappedf(ga.length, 0.001),
+				" tracks=", ga.get_track_count(), " path0=", ga.track_get_path(0))
+		else:
+			printerr("BAKE grunt FAIL ", clip_name, " src=", gsrc)
+	var gerr := ResourceSaver.save(glib, "res://art/anims/grunt_mixamo_lib.res")
+	print("BAKE grunt save err=", gerr)
 	quit()
