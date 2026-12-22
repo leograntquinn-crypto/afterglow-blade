@@ -13,7 +13,19 @@ const BREAK_FRAMES := 80
 const DEATH_FRAMES := 60
 const BODY_RADIUS := 0.32
 const JINYI_MODEL := "res://art/models/jinyi.glb"
-const BOSS_SKELETON_MODEL := "res://art/models/boss_skeleton_local.glb" # 4090 TRELLIS.2 本地生成减面版 60k 三角（Quinn令先看效果）
+const BOSS_SKELETON_MODEL := "res://art/models/boss_skeleton_rigged.glb" # UniRig 绑骨版（52骨 Mixamo 标准），Quinn 令接入动画包
+# Boss 动作参数源 animation-pack/animation_params.json（打击帧 60fps 手速峰值实测）：
+# 横扫 1.7s 打击 t=0.78 hitstop0.09 突进0.55m；砸地 1.9s 打击 t=0.90 hitstop0.11 突进0.45m；
+# 蓄力 1.6s + 旋风斩 1.92s 打击 t=0.66 hitstop0.09；出场 3.2s；追击 0.85m/s（模型1.9m→游戏2.8m 按比例放大）。
+const BOSS_SCALE := 2.8 / 1.9
+const BOSS_MOVES := {
+	"horizontal": {"dur": 102, "hit": 47, "cancel": 75, "dmg": 16, "range": 3.4,
+		"step": 0.55, "hitstop": 5, "cd_min": 70, "cd_max": 110},
+	"downward": {"dur": 114, "hit": 54, "cancel": 81, "dmg": 20, "range": 2.9,
+		"step": 0.45, "hitstop": 7, "cd_min": 90, "cd_max": 130},
+	"spin": {"dur": 115, "hit": 40, "cancel": 84, "dmg": 18, "range": 3.6,
+		"step": 0.0, "hitstop": 5, "cd_min": 130, "cd_max": 170},
+}
 const GRUNT_MODELS := ["res://art/models/enemy_grunt.glb", "res://art/models/grunt3d.glb", "res://art/models/corrupted_soldier.glb"]
 const FLY_HEIGHT := 3.0
 const FLY_SPEED := 2.2
@@ -81,6 +93,16 @@ const ATK_CLIPS := [
 	{"name": "atk_zombie", "from": 1.05, "windup_speed": 1.33, "recover_speed": 0.85},
 	{"name": "atk_mutant", "from": 0.85, "windup_speed": 1.09, "recover_speed": 0.95},
 ]
+var _boss_anim := false
+var _boss_started := false # 波次激活后首帧播出场
+var _boss_move := ""
+var _boss_atk_n := 0
+var _boss_ult_cd := 0
+var _boss_skel: Skeleton3D
+var _blade_tip_off := Vector3.ZERO
+var _blade_base_off := Vector3.ZERO
+var _trail: MeshInstance3D
+var _trail_hist: Array = []
 var _fly_attack_t := 0.0
 var _home_y := 0.05
 var _flash_mat: StandardMaterial3D
@@ -162,12 +184,14 @@ func _setup_ground_model() -> void:
 
 func _setup_asset_model() -> void:
 	var capsule := CapsuleShape3D.new()
-	capsule.radius = BODY_RADIUS
-	capsule.height = 1.55
+	capsule.radius = 0.55 if is_boss_model else BODY_RADIUS
+	capsule.height = 2.6 if is_boss_model else 1.55
 	var cs := CollisionShape3D.new()
 	cs.shape = capsule
-	cs.position.y = 0.78
+	cs.position.y = 1.3 if is_boss_model else 0.78
 	add_child(cs)
+	if is_boss_model:
+		body_radius = 0.55
 	visual = Node3D.new()
 	add_child(visual)
 	var packed := load(model_path) as PackedScene
@@ -180,9 +204,16 @@ func _setup_asset_model() -> void:
 	stage._mesh_bounds(model, Transform3D.IDENTITY, bounds)
 	if not bounds.is_empty():
 		var box: AABB = bounds[0]
-		var factor := (2.8 if is_boss_model else 1.7) / maxf(box.size.y, 0.001)
-		model.scale = Vector3.ONE * factor
-		model.position = Vector3(-box.get_center().x, -box.position.y, -box.get_center().z) * factor
+		if is_boss_model:
+			# 绑骨版 1.9m 原高按 BOSS_SCALE 放到 2.8m；贴地偏移 +0.075（动画包实测）同比例放大，
+			# XZ 按 AABB 中心对齐（披风/战旗在后，中心略偏后属预期）。
+			model.scale = Vector3.ONE * BOSS_SCALE
+			model.position = Vector3(-box.get_center().x * BOSS_SCALE,
+				0.075 * BOSS_SCALE, -box.get_center().z * BOSS_SCALE)
+		else:
+			var factor := 1.7 / maxf(box.size.y, 0.001)
+			model.scale = Vector3.ONE * factor
+			model.position = Vector3(-box.get_center().x, -box.position.y, -box.get_center().z) * factor
 	var aps := model.find_children("*", "AnimationPlayer", true, false)
 	if not aps.is_empty():
 		anim_player = aps[0] as AnimationPlayer
@@ -193,6 +224,8 @@ func _setup_asset_model() -> void:
 				a.loop_mode = Animation.LOOP_LINEAR
 		if model_path.contains("enemy_grunt"):
 			_register_grunt_mixamo(model)
+	if is_boss_model:
+		_register_boss_mixamo(model)
 
 func _register_grunt_mixamo(model: Node) -> void:
 	# 轨道路径 %GeneralSkeleton:...；导入器版本差异没改名时运行时补改名（同骑士法）。
@@ -224,6 +257,119 @@ func _register_grunt_mixamo(model: Node) -> void:
 			existing.remove_animation(clip_name)
 		existing.add_animation(clip_name, lib.get_animation(clip_name))
 	_mixamo_atk = true
+
+func _register_boss_mixamo(model: Node) -> void:
+	# 轨道路径 %GeneralSkeleton:...；导入器版本差异没改名时运行时补改名（同骑士法）。
+	var skels := model.find_children("*", "Skeleton3D", true, false)
+	if skels.is_empty():
+		return
+	_boss_skel = skels[0] as Skeleton3D
+	if _boss_skel.name != "GeneralSkeleton":
+		_boss_skel.name = "GeneralSkeleton"
+	_boss_skel.unique_name_in_owner = true
+	if anim_player == null:
+		anim_player = AnimationPlayer.new()
+		model.add_child(anim_player)
+		anim_player.root_node = anim_player.get_path_to(model)
+	# 优先烘焙 .res 库（warp 重定时已烘入）绕开 FBX 导入差异。
+	var baked = load("res://art/anims/boss_mixamo_lib.res")
+	if not (baked is AnimationLibrary):
+		return
+	if anim_player.has_animation_library(""):
+		anim_player.remove_animation_library("")
+	anim_player.add_animation_library("", baked)
+	_boss_anim = anim_player.has_animation("horizontal")
+	_find_blade_tip(model)
+	_build_trail()
+	_play_enemy_anim("idle", 0.0)
+
+func _bone_global(bn: String) -> Transform3D:
+	if _boss_skel == null:
+		return Transform3D.IDENTITY
+	var bi := _boss_skel.find_bone(bn)
+	if bi < 0:
+		return Transform3D.IDENTITY
+	return _boss_skel.global_transform * _boss_skel.get_bone_global_pose(bi)
+
+func _find_blade_tip(model: Node) -> void:
+	# 剑尖实测：RightHand 权重>0.6 顶点最远点（动画包法，剑长约1.06m×BOSS_SCALE）。
+	var rh := _boss_skel.find_bone("RightHand")
+	if rh < 0:
+		return
+	var hand_rest := _bone_global("RightHand").origin
+	var best := hand_rest
+	var best_d := 0.0
+	for mi in model.find_children("*", "MeshInstance3D", true, false):
+		var mesh := (mi as MeshInstance3D).mesh as ArrayMesh
+		if mesh == null:
+			continue
+		for s in mesh.get_surface_count():
+			var arrays := mesh.surface_get_arrays(s)
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+			var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+			if bones.is_empty():
+				continue
+			for i in verts.size():
+				var w := 0.0
+				for k in 4:
+					if bones[i * 4 + k] == rh:
+						w = maxf(w, weights[i * 4 + k])
+				if w < 0.6:
+					continue
+				var wp: Vector3 = (mi as MeshInstance3D).global_transform * verts[i]
+				var d := wp.distance_to(hand_rest)
+				if d > best_d:
+					best_d = d
+					best = wp
+	var hand_xf := _bone_global("RightHand")
+	_blade_tip_off = hand_xf.affine_inverse() * best
+	_blade_base_off = hand_xf.affine_inverse() * (hand_rest + (best - hand_rest) * 0.18)
+	print("BOSS blade_len=", snappedf(best_d, 0.01), " anims=", anim_player.get_animation_list())
+
+func _blade_points() -> Array:
+	var xf := _bone_global("RightHand")
+	return [xf * _blade_base_off, xf * _blade_tip_off]
+
+func _build_trail() -> void:
+	_trail = MeshInstance3D.new()
+	_trail.mesh = ImmediateMesh.new()
+	_trail.top_level = true
+	var tm := StandardMaterial3D.new()
+	tm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	tm.vertex_color_use_as_albedo = true
+	tm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_trail.material_override = tm
+	add_child(_trail)
+
+func _update_trail(active: bool) -> void:
+	if _trail == null:
+		return
+	var dt := 1.0 / 60.0
+	if active:
+		var pts := _blade_points()
+		if _trail_hist.size() > 0 and pts[1].distance_to(_trail_hist[0][1]) > 0.55 * BOSS_SCALE:
+			_trail_hist.clear()
+		_trail_hist.push_front([pts[0], pts[1], 0.0])
+	for i in range(_trail_hist.size() - 1, -1, -1):
+		_trail_hist[i][2] += dt
+		if _trail_hist[i][2] > 0.16:
+			_trail_hist.remove_at(i)
+	var im := _trail.mesh as ImmediateMesh
+	im.clear_surfaces()
+	if _trail_hist.size() < 2:
+		return
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for i in _trail_hist.size():
+		var h = _trail_hist[i]
+		var a := clampf(1.0 - h[2] / 0.16, 0.0, 1.0) * 0.75
+		im.surface_set_color(Color(0.55, 0.85, 1.0, a * 0.55))
+		im.surface_add_vertex(h[0])
+		im.surface_set_color(Color(0.85, 0.97, 1.0, a))
+		im.surface_add_vertex(h[1])
+	im.surface_end()
 
 func _setup_flying_model() -> void:
 	var capsule := SphereShape3D.new()
@@ -265,7 +411,7 @@ func _build_hp_bar() -> void:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_color = Color(0.75, 0.08, 0.05)
 	bar.material_override = mat
-	bar.position.y = 2.0
+	bar.position.y = 3.15 if is_boss_model else 2.0
 	add_child(bar)
 	var poise_mesh := BoxMesh.new()
 	poise_mesh.size = Vector3(0.8, 0.055, 0.04)
@@ -275,7 +421,7 @@ func _build_hp_bar() -> void:
 	poise_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	poise_mat.albedo_color = Color(0.95, 0.62, 0.10)
 	poise_bar.material_override = poise_mat
-	poise_bar.position.y = 1.88
+	poise_bar.position.y = 3.0 if is_boss_model else 1.88
 	poise_bar.visible = false
 	add_child(poise_bar)
 
@@ -383,10 +529,15 @@ func apply_parry(_attacker: Node3D, attack_data: Dictionary = {}) -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if freeze_t > 0:
 		freeze_t -= 1
+		# hitstop：动画同步停住（判定帧起 0.09–0.11s），相机/粒子继续
+		if anim_player != null:
+			anim_player.speed_scale = 0.0
 		if shake_t > 0:
 			shake_t -= 1
 			_shake_apply()
 		return
+	if anim_player != null and anim_player.speed_scale == 0.0:
+		anim_player.speed_scale = 1.0
 	if shake_t > 0:
 		shake_t -= 1
 		_shake_apply()
@@ -440,13 +591,18 @@ func _physics_process(delta: float) -> void:
 			return
 		state = "down"
 		death_t += 1
-		if not _dissolved:
+		if _boss_anim:
+			_play_enemy_anim("death", 0.16)
+			_update_trail(false)
+		if not _dissolved and (not _boss_anim or death_t > 150):
 			_start_dissolve()
-		var fade := clampf(float(death_t - 20) / float(DEATH_FRAMES - 20), 0.0, 1.0)
+		var total := 210 if _boss_anim else DEATH_FRAMES
+		var fade_from := 150 if _boss_anim else 20
+		var fade := clampf(float(death_t - fade_from) / float(total - fade_from), 0.0, 1.0)
 		for m in _meshes:
 			if is_instance_valid(m):
 				m.transparency = fade
-		if death_t > DEATH_FRAMES:
+		if death_t > total:
 			queue_free()
 		return
 	if stage.verify_mode:
@@ -465,7 +621,9 @@ func _ground_ai(delta: float) -> void:
 	var distance := offset.length()
 	if distance > 0.05:
 		visual.rotation.y = lerp_angle(visual.rotation.y, atan2(offset.x, offset.z), minf(8 * delta, 1))
-	if break_t > 0 or stun_t > 0 or state == "hurt":
+	if _boss_anim:
+		_boss_ai(offset, distance, delta)
+	elif break_t > 0 or stun_t > 0 or state == "hurt":
 		velocity.x = move_toward(velocity.x, 0, MOVE_SPEED * 4 * delta)
 		velocity.z = move_toward(velocity.z, 0, MOVE_SPEED * 4 * delta)
 	else:
@@ -540,6 +698,132 @@ func _ground_ai(delta: float) -> void:
 		snow_emitter.emitting = state in ["walk", "circle"] and h_speed > 0.3 and hp > 0
 		if snow_emitter.amount != 16:
 			snow_emitter.amount = 16
+
+func _boss_start_move(move: String) -> void:
+	_boss_move = move
+	state = "boss_atk"
+	state_t = 0
+	struck = false
+	_play_enemy_anim(move, 0.16)
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null and BOSS_MOVES.has(move):
+		var mv: Dictionary = BOSS_MOVES[move]
+		fx.spawn_telegraph(self, float(mv["range"]),
+			Color(1.0, 0.35, 0.15, 1.0) if move != "spin" else Color(0.75, 0.3, 1.0, 1.0),
+			float(mv["hit"]) / 60.0)
+		fx.spawn_windup_glow(_blade_points()[1],
+			Color(1.0, 0.45, 0.12, 1.0), float(mv["hit"]) / 60.0)
+
+func _boss_ai(offset: Vector3, distance: float, delta: float) -> void:
+	_boss_ult_cd = maxi(0, _boss_ult_cd - 1)
+	var fx = stage.get("fx") if stage != null else null
+	# 出场亮相：波次激活后首帧（物理被 play3d 休眠开关控制）
+	if not _boss_started:
+		_boss_started = true
+		state = "entrance"
+		state_t = 0
+		_play_enemy_anim("entrance", 0.0)
+	if break_t > 0 or stun_t > 0 or state == "hurt":
+		velocity.x = move_toward(velocity.x, 0, MOVE_SPEED * 4 * delta)
+		velocity.z = move_toward(velocity.z, 0, MOVE_SPEED * 4 * delta)
+		_update_trail(false)
+		return
+	match state:
+		"entrance":
+			velocity.x = 0.0
+			velocity.z = 0.0
+			if state_t == 135 and fx != null: # t=2.25 释放震地
+				fx.spawn_ring(global_position + Vector3.UP * 0.15, 0.6, 3.2,
+					Color(0.65, 0.8, 1.0, 1.0), 1.6, 0.5)
+				_shake(visual.basis.z, 0.04, 8)
+			if state_t >= 192:
+				state = "idle"
+				state_t = 0
+				cd = 20
+		"charge":
+			velocity.x = 0.0
+			velocity.z = 0.0
+			if fx != null and state_t % 12 == 0:
+				fx.spawn_arc_wrap(_blade_points()[1], 0.55, 0.35)
+			if state_t >= 96:
+				_boss_start_move("spin")
+		"boss_atk":
+			var mv: Dictionary = BOSS_MOVES[_boss_move]
+			# 突进：前摇段向玩家压步（step 按 BOSS_SCALE 放大）
+			if state_t < int(mv["hit"]) and float(mv["step"]) > 0.0 and distance > 0.8:
+				var sp := float(mv["step"]) * BOSS_SCALE / (float(mv["hit"]) / 60.0)
+				velocity.x = offset.normalized().x * sp
+				velocity.z = offset.normalized().z * sp
+			else:
+				velocity.x = 0.0
+				velocity.z = 0.0
+			var swing_from := int(mv["hit"]) - 14
+			_update_trail(state_t >= swing_from and state_t <= int(mv["hit"]) + 10)
+			if fx != null and state_t == int(mv["hit"]) - 4:
+				fx.spawn_slash_spec(global_position + visual.basis.z * 0.8 + Vector3.UP * 1.9,
+					visual.rotation.y, fx.SPEC_HEAVY, _boss_move == "horizontal")
+			if state_t == int(mv["hit"]) and not struck:
+				struck = true
+				var in_arc := _boss_move == "spin" or \
+					visual.basis.z.dot(offset.normalized()) >= cos(deg_to_rad(80))
+				if distance <= float(mv["range"]) and in_arc:
+					var result: String = player.take_hit(visual.basis.z, int(mv["dmg"]), self, {
+						"unblockable": false, "heavy": true, "chip": 4})
+					if result in ["hit", "blocked"]:
+						freeze_t = maxi(freeze_t, int(mv["hitstop"]))
+						_shake(visual.basis.z, 0.05, int(mv["hitstop"]))
+				if _boss_move == "downward" and fx != null:
+					var tip: Vector3 = _blade_points()[1]
+					fx.spawn_ring(Vector3(tip.x, global_position.y + 0.12, tip.z),
+						0.5, 2.6, Color(0.75, 0.82, 1.0, 1.0), 1.8, 0.45)
+					fx.spawn_hit(Vector3(tip.x, global_position.y + 0.25, tip.z),
+						visual.basis.x, true)
+					_shake(visual.basis.z, 0.06, 10)
+			if state_t >= int(mv["cancel"]) and cd == 0 and distance <= 3.4 \
+					and _boss_move != "spin" and _rng.randf() < 0.45:
+				# 后摇可打断点衔接下一招（cancel_from 参数）
+				_boss_atk_n += 1
+				_boss_start_move("downward" if _boss_move == "horizontal" else "horizontal")
+				cd = _rng.randi_range(int(mv["cd_min"]), int(mv["cd_max"]))
+			elif state_t >= int(mv["dur"]):
+				state = "idle"
+				state_t = 0
+				cd = _rng.randi_range(int(mv["cd_min"]), int(mv["cd_max"]))
+				token_hold_t = CombatConfig.integer("attack_tokens", "hold_after_recover_frames", 20)
+				_update_trail(false)
+		_:
+			# idle/walk/circle：追击 0.85m/s×BOSS_SCALE≈1.25m/s
+			_update_trail(false)
+			var token_available: bool = stage == null or not stage.has_method("attack_token_available") \
+				or stage.attack_token_available(self)
+			var wants := cd == 0 and distance <= 3.4
+			if wants and token_available and (stage == null \
+					or not stage.has_method("request_attack_token") \
+					or stage.request_attack_token(self)):
+				token_held = true
+				_boss_atk_n += 1
+				if hp * 2 <= max_hp and _boss_ult_cd == 0 and distance >= 2.2:
+					_boss_ult_cd = 720
+					state = "charge"
+					state_t = 0
+					_play_enemy_anim("charge", 0.16)
+					if fx != null:
+						fx.spawn_telegraph(self, 3.6, Color(0.75, 0.3, 1.0, 1.0), 2.26)
+				elif distance <= 2.6 and _boss_atk_n % 2 == 0:
+					_boss_start_move("downward")
+				else:
+					_boss_start_move("horizontal")
+			elif distance > 2.4:
+				state = "walk"
+				_play_enemy_anim("walk")
+				var sp := 0.85 * BOSS_SCALE
+				velocity.x = offset.normalized().x * sp
+				velocity.z = offset.normalized().z * sp
+			else:
+				state = "idle"
+				_play_enemy_anim("idle")
+				velocity.x = 0.0
+				velocity.z = 0.0
 
 func _circle_move(offset: Vector3, distance: float, _delta: float) -> void:
 	# D4：没令牌者在 3.5–5.0m 环上横移 1.0m/s，90–150 帧换向。
@@ -616,6 +900,13 @@ func _play_enemy_anim(name: String, blend := 0.12) -> void:
 
 func _sync_asset_anim() -> void:
 	if anim_player == null:
+		return
+	if _boss_anim:
+		# Boss 动作由 _boss_ai 直接驱动；这里只接管受击/死亡
+		if state == "hurt":
+			_play_enemy_anim("hurt", 0.08)
+		elif state in ["down", "fall"]:
+			_play_enemy_anim("death", 0.16)
 		return
 	if state != "atk":
 		anim_player.speed_scale = 1.0
