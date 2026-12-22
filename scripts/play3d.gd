@@ -6,7 +6,8 @@ extends "res://scripts/combat3d.gd"
 ## 在玩家进入战斗区范围前休眠待命（不跨图追人），进入后激活。
 ## --demo 自动战斗；--god 玩家不受伤害（自动跑通全程用）；--capture 预定时刻截帧存 play_%d.png。
 
-const HERO_MODEL := "res://art/models/feisun_s2.glb"
+# Quinn 2026-12-22 测试替换：开源 CC0 Knight（KayKit）+ Mixamo 动捕验证管线；回滚改回 feisun_s2.glb
+const HERO_MODEL := "res://art/models/knight_cc0.glb"
 const FIELD_SCENE := "res://scenes/field_v5.tscn"
 const LAYOUT_PATH := "res://data/field_v5_layout.json"
 const WAVE_COUNTS := [3, 4, 5]

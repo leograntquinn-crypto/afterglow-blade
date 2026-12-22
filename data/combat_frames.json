@@ -153,7 +153,7 @@
       -0.03,
       0.03
     ],
-    "enabled": false
+    "enabled": true
   },
   "wrist_overlay": {
     "axis_local": [

@@ -86,6 +86,10 @@ var _sword_waves: Array = []
 var _counter_ring: MeshInstance3D
 var _counter_prompt: Label3D
 var anim_speed := 1.0
+var atk1_speed := ATTACK1_PLAY_SPEED
+var atk1_from := 0.0
+var atk2_speed := ATTACK2_PLAY_SPEED
+var atk2_from := ATTACK2_PLAY_FROM
 var magnet_target: Node3D
 var magnet_remaining := 0.0
 var magnet_dir := Vector3.FORWARD
@@ -107,6 +111,8 @@ var weapon_blend := 0.0
 var weapon_target := 0.0
 var _weapon_idle_frames := 0
 var _sword: Node3D
+var _sword_scale := 1.0
+var _sword_rot_deg := Vector3.ZERO
 var _hand_attach: BoneAttachment3D
 var _skel: Skeleton3D
 var _pelvis_bone := -1
@@ -258,13 +264,22 @@ func _attach_sword(model: Node) -> void:
 	if skels.is_empty():
 		return
 	var skel := skels[0] as Skeleton3D
-	if skel.find_bone("socket_weapon.R") < 0:
+	var socket_bone := "socket_weapon.R"
+	if skel.find_bone(socket_bone) < 0:
+		socket_bone = "handslot.r" # KayKit Knight CC0 测试主角自带武器槽
+	if skel.find_bone(socket_bone) < 0:
+		socket_bone = "RightHand"
+	if skel.find_bone(socket_bone) < 0:
 		return
 	var attach := BoneAttachment3D.new()
-	attach.bone_name = "socket_weapon.R"
+	attach.bone_name = socket_bone
 	skel.add_child(attach)
 	var sword := (load(SWORD_MODEL) as PackedScene).instantiate() as Node3D
-	sword.rotation_degrees = SWORD_ROT_DEG
+	if socket_bone == "handslot.r":
+		_sword_scale = 1.5 # 刃长 0.71m 校准到约 1.07m
+		_sword_rot_deg = Vector3.ZERO
+	sword.scale = Vector3.ONE * _sword_scale
+	sword.rotation_degrees = _sword_rot_deg
 	sword.position = SWORD_POS
 	attach.add_child(sword)
 	_sword = sword
@@ -273,6 +288,8 @@ func _attach_sword(model: Node) -> void:
 	_pelvis_bone = skel.find_bone("Pelvis")
 	if _pelvis_bone < 0:
 		_pelvis_bone = skel.find_bone("Hip")
+	if _pelvis_bone < 0:
+		_pelvis_bone = skel.find_bone("Hips")
 	# 手腕叠加层修饰器（攻击期间甩腕，见 scripts/wrist_overlay.gd）
 	var wrist_script := load("res://scripts/wrist_overlay.gd") as Script
 	_wrist_modifier = wrist_script.new()
@@ -375,11 +392,13 @@ func _apply_weapon_transform() -> void:
 		return
 	if weapon_blend >= 0.999:
 		_sword.position = SWORD_POS
-		_sword.rotation_degrees = SWORD_ROT_DEG
+		_sword.rotation_degrees = _sword_rot_deg
+		_sword.scale = Vector3.ONE * _sword_scale
 		return
 	var hand_xf := _hand_attach.global_transform * Transform3D(
-		Basis.from_euler(Vector3(deg_to_rad(SWORD_ROT_DEG.x),
-			deg_to_rad(SWORD_ROT_DEG.y), deg_to_rad(SWORD_ROT_DEG.z))), SWORD_POS)
+		Basis.from_euler(Vector3(deg_to_rad(_sword_rot_deg.x),
+			deg_to_rad(_sword_rot_deg.y), deg_to_rad(_sword_rot_deg.z))).scaled(
+			Vector3.ONE * _sword_scale), SWORD_POS)
 	var w := weapon_blend * weapon_blend * (3.0 - 2.0 * weapon_blend)
 	_sword.global_transform = _sheath_transform().interpolate_with(hand_xf, w)
 
@@ -421,6 +440,44 @@ func _setup_animation(model: Node) -> void:
 	if players.is_empty():
 		return
 	anim_player = players[0] as AnimationPlayer
+	# Quinn 2026-12-22 管线验证：GeneralSkeleton（BoneMap 重定向）模型注册 Mixamo 动捕库。
+	# 三连斩=普攻（attack1 起播段1、attack2 起播段2/3）、待机/跑/格挡 Mixamo，
+	# walk/hit/death/jump 用模型自带片段（同样经 BoneMap 改名）。
+	var skel_check := model.find_children("*", "Skeleton3D", true, false)
+	if not skel_check.is_empty() and (skel_check[0] as Skeleton3D).name == "GeneralSkeleton":
+		var lib := AnimationLibrary.new()
+		var mixamo := {
+			"idle": "res://art/anims/mixamo_idle.fbx",
+			"run": "res://art/anims/mixamo_run.fbx",
+			"block": "res://art/anims/mixamo_block.fbx",
+			"attack1": "res://art/anims/mixamo_combo.fbx",
+			"attack2": "res://art/anims/mixamo_combo.fbx",
+			"downward": "res://art/anims/mixamo_downward.fbx",
+		}
+		for clip_name in mixamo:
+			var src = load(mixamo[clip_name])
+			if src is AnimationLibrary and src.has_animation("mixamo_com"):
+				lib.add_animation(clip_name, src.get_animation("mixamo_com").duplicate())
+		var own := {"walk": "Walking_A", "hit": "Hit_A", "death": "Death_A",
+			"jump": "Jump_Start", "dive": "Dodge_Forward"}
+		for clip_name in own:
+			if anim_player.has_animation(own[clip_name]):
+				lib.add_animation(clip_name, anim_player.get_animation(own[clip_name]).duplicate())
+		var existing := anim_player.get_animation_library("")
+		for clip_name in lib.get_animation_list():
+			if existing.has_animation(clip_name):
+				existing.remove_animation(clip_name)
+			existing.add_animation(clip_name, lib.get_animation(clip_name))
+		# 隐藏模型自带武器/盾（用 hero_sword 挂插槽验证持刀）
+		for hide_name in ["1H_Sword", "2H_Sword", "1H_Sword_Offhand", "Badge_Shield",
+				"Rectangle_Shield", "Round_Shield", "Spike_Shield"]:
+			var hn := model.find_child(hide_name, true, false)
+			if hn is Node3D:
+				(hn as Node3D).visible = false
+		atk1_speed = 4.6
+		atk1_from = 0.15
+		atk2_speed = 4.6
+		atk2_from = 1.75
 	for loop_name in ["idle", "walk", "run"]:
 		var a := anim_player.get_animation(loop_name)
 		if a:
@@ -924,9 +981,9 @@ func start_counter_from_window() -> bool:
 	state_t = 0
 	_execute_frame_acc = 0.0
 	if state == "counter":
-		_play_anim("attack2", ATTACK2_PLAY_SPEED, ATTACK2_PLAY_FROM, true)
+		_play_anim("attack2", atk2_speed, atk2_from, true)
 	else:
-		_play_anim("attack1", ATTACK1_PLAY_SPEED, 0.0, true)
+		_play_anim("attack1", atk1_speed, atk1_from, true)
 	_emit_combat_event(state, {"kind": kind})
 	return true
 
@@ -981,7 +1038,7 @@ func _counter_step(_delta: float) -> void:
 				dmg = int(round(float(counter_target.max_hp) * _cfg_f("boss_execute_hit1_ratio", 0.04)))
 			_counter_hit(dmg, false, "execute")
 		if state_t == 16:
-			_play_anim("attack2", ATTACK2_PLAY_SPEED, ATTACK2_PLAY_FROM, true)
+			_play_anim("attack2", atk2_speed, atk2_from, true)
 		if state_t == 21:
 			_spawn_counter_slash(true)
 		if state_t == _cfg_i("execute_hit2_frame", 22):
@@ -1093,9 +1150,9 @@ func start_attack(index: int) -> void:
 	velocity.z = magnet_dir.z * 1.2
 	# 两段攻击各自的起播点/倍速（见文件头常量注释）；判定仍走帧数据，帧数据未动。
 	if index == 0:
-		_play_anim("attack1", ATTACK1_PLAY_SPEED, 0.0)
+		_play_anim("attack1", atk1_speed, atk1_from)
 	else:
-		_play_anim("attack2", ATTACK2_PLAY_SPEED, ATTACK2_PLAY_FROM)
+		_play_anim("attack2", atk2_speed, atk2_from)
 
 func _acquire_target() -> void:
 	magnet_target = null
