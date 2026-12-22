@@ -46,7 +46,7 @@ func _run() -> void:
 	var decal_count := decals.get_child_count() if decals != null else 0
 	print("ASSEMBLY crack_decals=", decal_count)
 	print("ASSEMBLY occluder_group=", get_nodes_in_group("occluder").size())
-	# Spot checks against layout: torii_0 at (-6, 93) yaw 130.7; a collision
+	# Spot checks against layout: torii_0 at (-4, 74) (entrance gate); a collision
 	# body must exist under torii_0 (from the GLB `-col` import suffixes).
 	var torii := props.get_node_or_null("torii_0")
 	if torii != null:
@@ -69,6 +69,22 @@ func _run() -> void:
 			ok = false
 	if fog_count != 8 or decal_count != 6:
 		print("ASSEMBLY FAIL fog/decals count")
+		ok = false
+	# Scene-map redesign: snow skirts under grounded props (58) and a
+	# code-added collision cylinder inside each campfire instance.
+	var skirts := field.get_node_or_null("PropSkirts")
+	var skirt_count := skirts.get_child_count() if skirts != null else 0
+	print("ASSEMBLY snow_skirts=", skirt_count)
+	if skirt_count != 58:
+		print("ASSEMBLY FAIL snow_skirts count")
+		ok = false
+	var campfire := props.get_node_or_null("campfires_0")
+	var cf_bodies := 0
+	if campfire != null:
+		for n in campfire.find_children("", "StaticBody3D", true, false):
+			cf_bodies += 1
+	print("ASSEMBLY campfire_0 static_bodies=", cf_bodies)
+	if cf_bodies == 0:
 		ok = false
 	print("ASSEMBLY PASS" if ok else "ASSEMBLY FAIL")
 	quit(0 if ok else 1)

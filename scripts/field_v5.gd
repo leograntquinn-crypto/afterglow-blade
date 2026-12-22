@@ -33,17 +33,24 @@ const CRACK_ALBEDO_PATH := "res://art/terrain/decals/crack_decal_albedo.png"
 const CRACK_NORMAL_PATH := "res://art/terrain/decals/crack_nor_gl_1k.jpg"
 ## Categories registered in the `occluder` group for camera fade (spec C6.3).
 const OCCLUDER_CATEGORIES := ["torii", "torii_broken", "dead_trees", "stone_groups", "stone_lanterns"]
-## FogVolume points (spec C4): frozen creek line, behind the spawn torii,
-## behind the shrine torii, and a low spot on the boss-field edge.
+## FogVolume / crack-decal points live in data/field_v5_layout.json
+## (fog_points / crack_points, scene-map redesign 2026-12-22) so the map
+## design stays in the single data source. These consts are only fallbacks
+## if an older layout without the keys is loaded.
 const FOG_POINTS := [
-	Vector2(-110, 60), Vector2(-45, 70), Vector2(10, 58), Vector2(70, 66),
-	Vector2(140, 58), Vector2(-6, 106), Vector2(44, -60), Vector2(-14, -98),
+	Vector2(-70, 28), Vector2(-30, 19), Vector2(2, 13), Vector2(46, 17),
+	Vector2(96, 10), Vector2(-8, 80), Vector2(-7, -55), Vector2(-12, -80),
 ]
-## Crack decal points: rock-dominant combat zones (mob3 / elite / shrine / boss).
 const CRACK_POINTS := [
-	Vector2(-58, -24), Vector2(-46, -38), Vector2(52, -22),
-	Vector2(24, -54), Vector2(-8, -78), Vector2(10, -90),
+	Vector2(-27, 40), Vector2(21, 0), Vector2(-45, -16),
+	Vector2(38, -38), Vector2(-15, -32), Vector2(2, -66),
 ]
+## Snow-skirt radius per prop category (grounding mound, see _build_skirts).
+const SKIRT_RADIUS := {
+	"torii": 3.6, "torii_broken": 3.4, "stone_lanterns": 1.5,
+	"campfires": 2.0, "stone_groups": 3.0, "dead_trees": 1.8,
+	"rubble_patches": 2.6,
+}
 ## far_mountains ring colors as authored in tools/build_props.py.
 const FAR_RING_COLORS := [Color(0.30, 0.36, 0.50), Color(0.38, 0.44, 0.58), Color(0.46, 0.51, 0.64)]
 
@@ -61,8 +68,10 @@ func _ready() -> void:
 		_build_terrain()
 		_build_environment()
 		_build_props()
+		_build_skirts()
 		_build_fog_volumes()
 		_build_ground_decals()
+		_build_vignette()
 	else:
 		push_warning("Field v5 external asset dependencies missing: %s" % ", ".join(missing_assets))
 
@@ -255,6 +264,21 @@ func _place_prop(holder: Node3D, file: String, category: String, idx: int,
 	if category in OCCLUDER_CATEGORIES:
 		inst.add_to_group("occluder")
 	holder.add_child(inst)
+	if category == "campfires":
+		# campfire.glb ships without a -col proxy (spec C5 wants a cylinder);
+		# add one here so the player cannot walk through the fire ring.
+		var body := StaticBody3D.new()
+		body.name = "campfire_col_%d" % idx
+		body.collision_layer = 1
+		body.collision_mask = 0
+		body.position = Vector3(0.0, 0.4, 0.0)
+		var collision := CollisionShape3D.new()
+		var cyl := CylinderShape3D.new()
+		cyl.radius = 0.85
+		cyl.height = 0.8
+		collision.shape = cyl
+		body.add_child(collision)
+		inst.add_child(body)
 
 func _build_props() -> void:
 	var layout := _load_layout()
@@ -317,6 +341,105 @@ func _place_far_mountains(holder: Node3D) -> void:
 			mat.albedo_color = FAR_RING_COLORS[int(idx)]
 			mi.material_override = mat
 
+func _layout_points(key: String, fallback: Array) -> Array:
+	var layout := _load_layout()
+	var raw: Array = layout.get(key, [])
+	if raw.is_empty():
+		return fallback
+	var out: Array = []
+	for entry in raw:
+		var pos: Array = entry
+		out.append(Vector2(float(pos[0]), float(pos[1])))
+	return out
+
+# Snow skirts: a low radial mound disc under each grounded prop, vertex-alpha
+# faded at the rim, so props sit in drifted snow instead of on a hard seam.
+# One shared unit disc mesh, scaled per category; separate holder so the
+# Props child count (probe-asserted) is unchanged.
+func _build_skirts() -> void:
+	var layout := _load_layout()
+	if layout.is_empty():
+		return
+	var holder := Node3D.new()
+	holder.name = "PropSkirts"
+	add_child(holder)
+	var mesh := _make_skirt_mesh()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.52, 0.57, 0.67, 1.0)
+	mat.roughness = 0.95
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	mesh.surface_set_material(0, mat)
+	var props: Dictionary = layout.get("props", {})
+	for category in SKIRT_RADIUS.keys():
+		var radius := float(SKIRT_RADIUS[category])
+		var entries: Array = props.get(category, [])
+		for i in entries.size():
+			var pos: Array = entries[i]["pos"]
+			var x := float(pos[0])
+			var z := float(pos[1])
+			var sink := float(entries[i].get("sink_m", 0.0))
+			var mi := MeshInstance3D.new()
+			mi.name = "skirt_%s_%d" % [category, i]
+			mi.mesh = mesh
+			mi.position = Vector3(x, height_at(x, z) - sink + 0.03, z)
+			mi.scale = Vector3(radius, 1.0, radius)
+			mi.rotation_degrees = Vector3(0.0, _hash_yaw(x, z), 0.0)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			holder.add_child(mi)
+
+func _make_skirt_mesh() -> ArrayMesh:
+	# Unit-radius disc: raised center ring profile, alpha 0.85 -> 0 at rim.
+	var rings := [[0.0, 0.15, 0.55], [0.45, 0.11, 0.5], [0.75, 0.05, 0.3], [1.0, 0.0, 0.0]]
+	var segments := 20
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var indices := PackedInt32Array()
+	for r in rings.size():
+		var radius := float(rings[r][0])
+		var y := float(rings[r][1])
+		var alpha := float(rings[r][2])
+		for i in segments + 1:
+			var a := TAU * float(i) / float(segments)
+			# Slight rim wobble so the drift edge is not a perfect circle.
+			var wob := 1.0 + 0.10 * sin(a * 3.0 + 1.7) * radius
+			vertices.append(Vector3(cos(a) * radius * wob, y, sin(a) * radius * wob))
+			normals.append(Vector3.UP)
+			colors.append(Color(1.0, 1.0, 1.0, alpha))
+	for r in rings.size() - 1:
+		for i in segments:
+			var a := r * (segments + 1) + i
+			var b := a + segments + 1
+			indices.append_array(PackedInt32Array([a, b, a + 1, a + 1, b, b + 1]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+# Vignette + grain (spec C6.2). CanvasLayer 0: above the 3D view, below the
+# play3d HUD (default layer 1). Mouse-transparent.
+func _build_vignette() -> void:
+	var shader := load("res://shaders/vignette_grain.gdshader") as Shader
+	if shader == null:
+		return
+	var layer := CanvasLayer.new()
+	layer.name = "Vignette"
+	layer.layer = 0
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	rect.material = mat
+	layer.add_child(rect)
+	add_child(layer)
+
 func _build_fog_volumes() -> void:
 	var holder := Node3D.new()
 	holder.name = "FogVolumes"
@@ -331,8 +454,9 @@ func _build_fog_volumes() -> void:
 		mat.density_texture = noise
 	else:
 		push_warning("Field v5: fog density noise missing: %s" % FOG_NOISE_PATH)
-	for i in FOG_POINTS.size():
-		var p: Vector2 = FOG_POINTS[i]
+	var points := _layout_points("fog_points", FOG_POINTS)
+	for i in points.size():
+		var p: Vector2 = points[i]
 		var vol := FogVolume.new()
 		vol.name = "FogVolume_%d" % i
 		vol.material = mat
@@ -349,8 +473,9 @@ func _build_ground_decals() -> void:
 	var holder := Node3D.new()
 	holder.name = "GroundDecals"
 	add_child(holder)
-	for i in CRACK_POINTS.size():
-		var p: Vector2 = CRACK_POINTS[i]
+	var points := _layout_points("crack_points", CRACK_POINTS)
+	for i in points.size():
+		var p: Vector2 = points[i]
 		var decal := Decal.new()
 		decal.name = "CrackDecal_%d" % i
 		decal.texture_albedo = albedo
