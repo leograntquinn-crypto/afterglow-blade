@@ -94,8 +94,8 @@ var atk2_from := ATTACK2_PLAY_FROM
 # 峰值对齐接触帧 6）与前摇慢/打击快/收招慢速度曲线。Quinn 2026-12-22 判
 # 「没有动作」后修复：旧版 combo 4.6 倍速 + 同名片段不重启 + 0.12s 混合。
 var knight_mode := false
-var knight_atk_from := [0.78, 1.047, 0.347] # horizontal/backhand/downward
-var knight_atk_speeds := [2.2, 3.2, 1.6] # f0-5 前摇 / f6-11 打击 / f12-21 收招
+var knight_atk_from := [0.347, 0.78, 1.047] # downward/horizontal/backhand（普攻过头下劈，背视角剪影最大）
+var knight_atk_speeds := [1.6, 2.4, 1.2] # f0-5 前摇 / f6-11 打击 / f12-21 收招（Quinn判看不见，再放慢）
 var magnet_target: Node3D
 var magnet_remaining := 0.0
 var magnet_dir := Vector3.FORWARD
@@ -282,7 +282,7 @@ func _attach_sword(model: Node) -> void:
 	skel.add_child(attach)
 	var sword := (load(SWORD_MODEL) as PackedScene).instantiate() as Node3D
 	if socket_bone == "handslot.r":
-		_sword_scale = 1.5 # 刃长 0.71m 校准到约 1.07m
+		_sword_scale = 2.4 # 刃长 0.71m 放大到约 1.7m（Quinn判普攻看不见，细剑在16m镜头下不可读）
 		_sword_rot_deg = Vector3.ZERO
 	sword.scale = Vector3.ONE * _sword_scale
 	sword.rotation_degrees = _sword_rot_deg
@@ -299,6 +299,8 @@ func _attach_sword(model: Node) -> void:
 	# 手腕叠加层修饰器（攻击期间甩腕，见 scripts/wrist_overlay.gd）
 	var wrist_script := load("res://scripts/wrist_overlay.gd") as Script
 	_wrist_modifier = wrist_script.new()
+	if socket_bone == "handslot.r":
+		_wrist_modifier.bone_name = "RightHand" # Knight 骨名（默认 R_Hand 是 S2 的）
 	var axis_arr: Array = CombatConfig.section("wrist_overlay").get("axis_local", [1.0, 0.0, 0.0])
 	_wrist_modifier.axis_local = Vector3(float(axis_arr[0]), float(axis_arr[1]), float(axis_arr[2]))
 	skel.add_child(_wrist_modifier)
@@ -463,7 +465,7 @@ func _setup_animation(model: Node) -> void:
 		# .res 缺失时回退逐个 FBX。
 		var baked = load("res://art/anims/knight_mixamo_lib.res")
 		var clip_map := {"idle": "idle", "run": "run", "block": "block",
-			"attack1": "horizontal", "attack2": "backhand", "attack3": "downward",
+			"attack1": "downward", "attack2": "horizontal", "attack3": "backhand",
 			"downward": "downward", "combo": "combo"}
 		if baked is AnimationLibrary:
 			for clip_name in clip_map:
@@ -474,9 +476,9 @@ func _setup_animation(model: Node) -> void:
 				"idle": "res://art/anims/mixamo_idle.fbx",
 				"run": "res://art/anims/mixamo_run.fbx",
 				"block": "res://art/anims/mixamo_block.fbx",
-				"attack1": "res://art/anims/mixamo_horizontal.fbx",
-				"attack2": "res://art/anims/mixamo_backhand.fbx",
-				"attack3": "res://art/anims/mixamo_downward.fbx",
+				"attack1": "res://art/anims/mixamo_downward.fbx",
+				"attack2": "res://art/anims/mixamo_horizontal.fbx",
+				"attack3": "res://art/anims/mixamo_backhand.fbx",
 				"downward": "res://art/anims/mixamo_downward.fbx",
 				"combo": "res://art/anims/mixamo_combo.fbx",
 			}
