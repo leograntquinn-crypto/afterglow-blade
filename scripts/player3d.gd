@@ -3,8 +3,8 @@ extends CharacterBody3D
 const MOVE_SPEED := 4.2
 const RUN_CLIP_SPEED := 4.2 # S2 run 按 A 路线重做后自然速度实测 4.20 m/s（4b），播放倍率 = 4.2/4.2 = 1.0，第 1 轮临时补丁就此恢复
 const ATTACK1_PLAY_SPEED := 2.71 # attack1 片段 0.875s、接触帧 6.5@24fps=0.271s；对齐代码 CONTACT_FRAME 6/60=0.1s → 0.271/0.1=2.71，从 0 起播第一刀完整可见
-const ATTACK2_PLAY_SPEED := 5.0
-const ATTACK2_PLAY_FROM := 1.54 # attack2 挥砍峰值 f49@24fps=2.042s；1.54+5.0*0.1=2.04，视觉接触与代码判定帧对齐（旧值 1.0 时判定落在举刀中段）
+const ATTACK2_PLAY_SPEED := 7.42
+const ATTACK2_PLAY_FROM := 1.30 # attack2 挥砍峰值 f49@24fps=2.042s；1.30+7.42*0.1=2.04 接触对齐不变。旧值 1.54/5.0 起播即举刀位、首帧跳变 41.8px；1.30 起播举剑摊到 4 帧、跳变 32.7px（可读性返工 2026-12-22 实测）
 const ACCEL := 28.0 # 起步/停步加速度（Fable 指导 ②.1：25–30 m/s²，约 0.15s 到满速/停稳）
 const JUMP_SPEED := 5.2
 const GRAVITY := 15.68
@@ -83,6 +83,7 @@ func setup(owner_stage: Node) -> void:
 	visual.add_child(normalized)
 	normalized.add_child(model)
 	_setup_animation(model)
+	_attach_sword(model)
 	var spring_script := load("res://scripts/spring_bone_runtime.gd") as Script
 	spring_runtime = spring_script.new()
 	add_child(spring_runtime)
@@ -91,6 +92,29 @@ func setup(owner_stage: Node) -> void:
 	flash.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	flash.albedo_color = Color(1, 0.08, 0.03, 0.65)
 	flash.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+## S2 素体无武器网格：单刃长剑独立资产挂 socket_weapon.R（攻击可读性返工 2026-12-22）。
+## 剑本地空间：握柄中心原点、刃沿 +Y、刃口朝 +Z；挂载旋转由截帧校准。
+const SWORD_MODEL := "res://art/models/hero_sword.glb"
+const SWORD_ROT_DEG := Vector3(0.0, 0.0, 0.0)
+const SWORD_POS := Vector3(0.0, 0.0, 0.0)
+
+func _attach_sword(model: Node) -> void:
+	if not ResourceLoader.exists(SWORD_MODEL):
+		return
+	var skels := model.find_children("*", "Skeleton3D", true, false)
+	if skels.is_empty():
+		return
+	var skel := skels[0] as Skeleton3D
+	if skel.find_bone("socket_weapon.R") < 0:
+		return
+	var attach := BoneAttachment3D.new()
+	attach.bone_name = "socket_weapon.R"
+	skel.add_child(attach)
+	var sword := (load(SWORD_MODEL) as PackedScene).instantiate() as Node3D
+	sword.rotation_degrees = SWORD_ROT_DEG
+	sword.position = SWORD_POS
+	attach.add_child(sword)
 
 func _setup_animation(model: Node) -> void:
 	var players := model.find_children("*", "AnimationPlayer", true, false)

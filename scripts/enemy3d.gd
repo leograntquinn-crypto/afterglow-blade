@@ -333,13 +333,13 @@ func _fly_ai(delta: float) -> void:
 	if visual != null and horizontal.length_squared() > 0.001:
 		visual.rotation.y = lerp_angle(visual.rotation.y, atan2(horizontal.x, horizontal.z), minf(6.0 * delta, 1.0))
 
-func _play_enemy_anim(name: String) -> void:
+func _play_enemy_anim(name: String, blend := 0.12) -> void:
 	if anim_player == null or not anim_player.has_animation(name):
 		return
 	if cur_anim == name and anim_player.is_playing():
 		return
 	cur_anim = name
-	anim_player.play(name, 0.12)
+	anim_player.play(name, blend)
 
 func _sync_asset_anim() -> void:
 	if anim_player == null:
@@ -348,7 +348,8 @@ func _sync_asset_anim() -> void:
 		"walk", "move":
 			_play_enemy_anim("walk")
 		"atk":
-			_play_enemy_anim("attack" if anim_player.has_animation("attack") else "atk")
+			# 攻击混合缩短：0.12s 混合会吃掉举剑蓄力的开头（可读性返工 2026-12-22）
+			_play_enemy_anim("attack" if anim_player.has_animation("attack") else "atk", 0.06)
 		"hurt":
 			_play_enemy_anim("hit")
 		"down", "fall":
