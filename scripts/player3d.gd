@@ -54,7 +54,8 @@ var spring_count := 0
 var body_radius := BODY_RADIUS
 var flash_t := 0
 var flash: StandardMaterial3D
-var arcs: Array = []
+var snow_emitter: CPUParticles3D
+var _sword_mats: Array = [] # A4.8 出招剑身发光
 var anim_player: AnimationPlayer
 var cur_anim := ""
 var bounds_half := 29.25 # 活动边界半宽：竞技场默认 29.25，雪原 play3d 设为 109.25
@@ -93,6 +94,11 @@ func setup(owner_stage: Node) -> void:
 	flash.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	flash.albedo_color = Color(1, 0.08, 0.03, 0.65)
 	flash.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null:
+		snow_emitter = fx.make_snow_emitter()
+		snow_emitter.position = Vector3(0, 0.10, 0)
+		add_child(snow_emitter)
 
 ## S2 素体无武器网格：单刃长剑独立资产挂 socket_weapon.R（攻击可读性返工 2026-12-22）。
 ## 剑本地空间：握柄中心原点、刃沿 +Y、刃口朝 +Z；挂载旋转由截帧校准。
@@ -116,6 +122,41 @@ func _attach_sword(model: Node) -> void:
 	sword.rotation_degrees = SWORD_ROT_DEG
 	sword.position = SWORD_POS
 	attach.add_child(sword)
+	# A4.8：剑身材质复制一份开 emission（出招发光），持剑上飘光点 6 粒/秒
+	for mi in sword.find_children("*", "MeshInstance3D", true, false):
+		var mesh_inst := mi as MeshInstance3D
+		for surf in mesh_inst.mesh.get_surface_count():
+			var base_mat := mesh_inst.get_surface_override_material(surf)
+			if base_mat == null:
+				base_mat = mesh_inst.mesh.surface_get_material(surf)
+			if base_mat is StandardMaterial3D:
+				var dup := (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				dup.emission_enabled = true
+				dup.emission = Color(0.55, 0.85, 1.0)
+				dup.emission_energy_multiplier = 0.0
+				mesh_inst.set_surface_override_material(surf, dup)
+				_sword_mats.append(dup)
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null:
+		var motes := CPUParticles3D.new()
+		motes.amount = 6
+		motes.lifetime = 0.8
+		motes.local_coords = false
+		motes.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		motes.emission_sphere_radius = 0.35
+		motes.direction = Vector3.UP
+		motes.spread = 40.0
+		motes.gravity = Vector3(0, 0.35, 0)
+		motes.initial_velocity_min = 0.12
+		motes.initial_velocity_max = 0.3
+		motes.scale_amount_min = 0.4
+		motes.scale_amount_max = 0.9
+		motes.color_ramp = fx._fade_ramp(Color(1, 1, 1, 0.8), Color(0.6, 0.85, 1, 0))
+		var mq := QuadMesh.new()
+		mq.size = Vector2(0.05, 0.05)
+		mq.material = fx._particle_material(fx.EMBER_TEX, true, Color(1.1, 1.6, 2.0, 1))
+		motes.mesh = mq
+		attach.add_child(motes)
 
 func _setup_animation(model: Node) -> void:
 	var players := model.find_children("*", "AnimationPlayer", true, false)
@@ -202,12 +243,6 @@ func _physics_process(delta: float) -> void:
 		buf_attack_age += 1
 	if buf_jump_age < 999:
 		buf_jump_age += 1
-	for arc in arcs.duplicate():
-		arc.life -= delta
-		arc.mesh.material_override.albedo_color.a = maxf(arc.life / 0.12, 0.0)
-		if arc.life <= 0:
-			arc.mesh.queue_free()
-			arcs.erase(arc)
 	if freeze_t > 0:
 		freeze_t -= 1
 		if spring_runtime != null:
@@ -233,6 +268,8 @@ func _physics_process(delta: float) -> void:
 		return
 	match state:
 		"attack":
+			if (atk_idx < 2 and state_t == 5) or (atk_idx == 2 and state_t == 1):
+				_spawn_slash_fx()
 			if state_t == CONTACT_FRAME:
 				collision_mask = 1 | 4
 				_do_hit()
@@ -275,6 +312,17 @@ func _physics_process(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
+	var glow_e := 0.0
+	if state == "attack" and state_t >= 3 and state_t <= 9:
+		glow_e = 1.8 * sin(PI * float(state_t - 3) / 6.0)
+	for m in _sword_mats:
+		m.emission_energy_multiplier = glow_e
+	if snow_emitter != null:
+		var h_speed := Vector2(velocity.x, velocity.z).length()
+		snow_emitter.emitting = is_on_floor() and h_speed > 0.6 and hp > 0
+		var want := int(lerpf(10.0, 34.0, clampf(h_speed / MOVE_SPEED, 0.0, 1.0)))
+		if absi(snow_emitter.amount - want) >= 3:
+			snow_emitter.amount = want
 	position.x = clampf(position.x, -bounds_half, bounds_half)
 	position.z = clampf(position.z, -bounds_half, bounds_half)
 
@@ -289,7 +337,6 @@ func start_attack(index: int) -> void:
 	_acquire_target()
 	velocity.x = magnet_dir.x * 1.2
 	velocity.z = magnet_dir.z * 1.2
-	_slash()
 	# 两段攻击各自的起播点/倍速（见文件头常量注释）；判定仍走帧数据，帧数据未动。
 	if index == 0:
 		_play_anim("attack1", ATTACK1_PLAY_SPEED, 0.0)
@@ -389,6 +436,10 @@ func take_hit(from_dir: Vector3) -> void:
 	state = "hurt"
 	state_t = 0
 	flash_t = 4
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null:
+		fx.spawn_hit(global_position + Vector3.UP * 1.1 - from_dir * 0.3,
+			Vector3(-from_dir.z, 0, from_dir.x), false)
 	freeze_t = maxi(freeze_t, 4)
 	_shake(-from_dir, 0.03, 4)
 	_play_anim("death" if hp <= 0 else "hit", 1.0 if hp <= 0 else 4.0)
@@ -400,27 +451,19 @@ func _shake(dir: Vector3, amp: float, frames: int) -> void:
 	shake_amp = amp
 	shake_t = frames
 
-func _slash() -> void:
-	# 占位弧形刃光：正式版换 CG 特效素材。
-	var mesh := ImmediateMesh.new()
-	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in range(24):
-		var a := deg_to_rad(-70.0 + i * 140.0 / 24)
-		var b := deg_to_rad(-70.0 + (i + 1) * 140.0 / 24)
-		for v in [Vector3(sin(a), 0, cos(a)) * 0.65, Vector3(sin(a), 0, cos(a)) * REACH, Vector3(sin(b), 0, cos(b)) * REACH, Vector3(sin(a), 0, cos(a)) * 0.65, Vector3(sin(b), 0, cos(b)) * REACH, Vector3(sin(b), 0, cos(b)) * 0.65]:
-			mesh.surface_set_color(Color(0.4, 0.85, 1, 1 if v.length() > 1 else 0))
-			mesh.surface_add_vertex(v)
-	mesh.surface_end()
-	var instance := MeshInstance3D.new()
-	instance.mesh = mesh
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	material.vertex_color_use_as_albedo = true
-	instance.material_override = material
-	stage.add_child(instance)
-	instance.position = position + Vector3.UP * 1.0
-	instance.rotation.y = visual.rotation.y
-	arcs.append({"mesh": instance, "life": 0.12})
+func _spawn_slash_fx() -> void:
+	# FX v1 刀光（规格 A4.1/A4.2/D7）：VfxSpec 三段节奏，普通攻击第 5 帧
+	# 开始扫、爆发 0.06s 约第 8 帧扫完，头部过正面与接触帧 6 对齐最亮；
+	# 重击 spec 蓄力 0.10s 超出冻结接触帧窗口，运行时压缩为 0.05s
+	# （帧数据冻结优先，spec 资源保留设计值）。
+	var fx = stage.get("fx") if stage != null else null
+	if fx == null:
+		return
+	var pos := global_position + Vector3.UP * 1.30
+	match atk_idx:
+		0:
+			fx.spawn_slash_spec(pos, visual.rotation.y, fx.SPEC_NORMAL)
+		1:
+			fx.spawn_slash_spec(pos, visual.rotation.y, fx.SPEC_NORMAL2, true)
+		_:
+			fx.spawn_slash_spec(pos, visual.rotation.y, fx.SPEC_HEAVY, false, 0.05)

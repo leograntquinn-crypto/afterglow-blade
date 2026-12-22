@@ -52,6 +52,10 @@ var anim_player: AnimationPlayer
 var cur_anim := ""
 var _fly_attack_t := 0.0
 var _home_y := 0.05
+var _flash_mat: StandardMaterial3D
+var _meshes: Array = []
+var _dissolved := false
+var snow_emitter: CPUParticles3D
 
 func setup(owner_stage: Node, target: CharacterBody3D, flying := false) -> void:
 	stage = owner_stage
@@ -69,6 +73,16 @@ func setup(owner_stage: Node, target: CharacterBody3D, flying := false) -> void:
 	else:
 		_setup_ground_model()
 	_build_hp_bar()
+	_flash_mat = StandardMaterial3D.new()
+	_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_flash_mat.albedo_color = Color(1, 1, 1, 0.85)
+	_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_collect_meshes(visual)
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null and not is_flying:
+		snow_emitter = fx.make_snow_emitter()
+		snow_emitter.position = Vector3(0, 0.10, 0)
+		add_child(snow_emitter)
 	if is_flying:
 		state = "hover"
 		_home_y = FLY_HEIGHT
@@ -218,6 +232,7 @@ func _physics_process(delta: float) -> void:
 	break_t = maxi(0, break_t - 1)
 	stun_t = maxi(0, stun_t - 1)
 	flash_t = maxi(0, flash_t - 1)
+	_apply_flash()
 	if hp <= 0:
 		if is_flying and state != "down":
 			state = "fall"
@@ -231,6 +246,12 @@ func _physics_process(delta: float) -> void:
 			return
 		state = "down"
 		death_t += 1
+		if not _dissolved:
+			_start_dissolve()
+		var fade := clampf(float(death_t - 20) / float(DEATH_FRAMES - 20), 0.0, 1.0)
+		for m in _meshes:
+			if is_instance_valid(m):
+				m.transparency = fade
 		if death_t > DEATH_FRAMES:
 			queue_free()
 		return
@@ -270,6 +291,18 @@ func _ground_ai(delta: float) -> void:
 		elif state == "atk":
 			velocity.x = 0.0
 			velocity.z = 0.0
+			var fx = stage.get("fx") if stage != null else null
+			if fx != null and state_t == 1:
+				# A4.4 预警：贴地扇形条纹外流+进度线，判定帧到达边缘；
+				# 可格挡橙 (1.0,0.55,0.2)；举剑光晕同步渐亮
+				fx.spawn_telegraph(self, HIT_RANGE, Color(1.0, 0.55, 0.2, 1.0),
+					float(WINDUP - 1) / 60.0)
+				fx.spawn_windup_glow(global_position + visual.basis.z * 0.55 + Vector3.UP * 1.95,
+					Color(1.0, 0.45, 0.12, 1.0), float(WINDUP - 1) / 60.0)
+			if fx != null and state_t == WINDUP - 4:
+				# 竖劈刀光（VfxSpec）：爆发扫过在判定帧 WINDUP 扫完最亮，方向可读
+				fx.spawn_slash_spec(global_position + visual.basis.z * 0.35 + Vector3.UP * 1.30,
+					visual.rotation.y, fx.SPEC_GRUNT)
 			if state_t == WINDUP and not struck:
 				struck = true
 				if distance <= HIT_RANGE and visual.basis.z.dot(offset.normalized()) >= cos(deg_to_rad(70)):
@@ -295,6 +328,11 @@ func _ground_ai(delta: float) -> void:
 		knock_t -= 1
 	velocity.y = -2
 	move_and_slide()
+	if snow_emitter != null:
+		var h_speed := Vector2(velocity.x, velocity.z).length()
+		snow_emitter.emitting = state == "walk" and h_speed > 0.3 and hp > 0
+		if snow_emitter.amount != 16:
+			snow_emitter.amount = 16
 
 func _fly_ai(delta: float) -> void:
 	if not is_instance_valid(player):
@@ -388,11 +426,22 @@ func take_hit(dmg: int, dir: Vector3, heavy: bool) -> void:
 		return
 	hp -= dmg
 	flash_t = 4
+	_apply_flash()
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null:
+		# D7：发射点 = 敌人中心 − 攻击方向×0.32 + 上 1.1m，沿挥砍切线飞散
+		fx.spawn_hit(global_position + Vector3.UP * 1.1 - dir * 0.32,
+			Vector3(-dir.z, 0, dir.x), heavy)
 	if hp <= 0:
 		state = "down"
+		if snow_emitter != null:
+			snow_emitter.emitting = false
 		if is_flying:
 			state = "fall"
 			_play_fly_anim("fall")
+		else:
+			_play_enemy_anim("death" if anim_player != null and anim_player.has_animation("death") else "down", 0.08)
+			_start_dissolve()
 		return
 	_start_knockback(dir, heavy)
 	_shake(dir, 0.06 if heavy else 0.035, 8 if heavy else 5)
@@ -416,3 +465,29 @@ func take_hit(dmg: int, dir: Vector3, heavy: bool) -> void:
 	stun_t = maxi(4, int(round(20.0 * mult)))
 	state = "hurt"
 	state_t = 0
+
+func _collect_meshes(node: Node) -> void:
+	if node is MeshInstance3D:
+		_meshes.append(node)
+	for child in node.get_children():
+		_collect_meshes(child)
+
+func _apply_flash() -> void:
+	# 受击闪白 2–3 帧（顿帧期间保持，读感最强），随后衰减
+	if _flash_mat == null:
+		return
+	_flash_mat.albedo_color.a = 0.85 if flash_t >= 3 else (0.40 if flash_t > 0 else 0.0)
+	for m in _meshes:
+		if is_instance_valid(m):
+			m.material_overlay = _flash_mat if flash_t > 0 else null
+
+func _start_dissolve() -> void:
+	# 死亡消散：魂火升起 + 灰烬沉降，身体随后 transparency 淡出（见物理分支）
+	if _dissolved:
+		return
+	_dissolved = true
+	if bar != null:
+		bar.visible = false
+	var fx = stage.get("fx") if stage != null else null
+	if fx != null:
+		fx.spawn_soul_dissolve(global_position)

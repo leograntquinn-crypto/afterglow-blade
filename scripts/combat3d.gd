@@ -2,6 +2,7 @@ extends "res://scripts/arena3d.gd"
 ## 复用竞技场环境、相机与模型边界算法；不改原场景或主场景。
 const Player3D := preload("res://scripts/player3d.gd")
 const Enemy3D := preload("res://scripts/enemy3d.gd")
+const Fx := preload("res://scripts/fx.gd")
 const CAPTURE_TIMES := [1.5, 3.5, 5.5, 8.0]
 const TRAUMA_MAX := 0.6
 const TRAUMA_DECAY := 1.8
@@ -9,6 +10,7 @@ const PLAYER_RADIUS := 0.3
 const ENEMY_RADIUS := 0.32
 const SEP_MAX := 0.08
 var enemies: Array = []
+var fx: Node3D # FX v1 特效池（scripts/fx.gd），player/enemy 经 stage.fx 调用
 var fighter: CharacterBody3D
 var verify_mode := false
 var _trauma := 0.0
@@ -29,6 +31,8 @@ func _ready() -> void:
 	_capture = "--capture" in args
 	verify_mode = "--verify" in args
 	_build_hud()
+	fx = Fx.new()
+	add_child(fx)
 	_build_arena()
 	fighter = Player3D.new()
 	fighter.position = Vector3(0, 0.05, 3)

@@ -50,6 +50,8 @@ func _ready() -> void:
 	_demo = "--demo" in args
 	_capture = "--capture" in args
 	god_mode = "--god" in args
+	fx = Fx.new()
+	add_child(fx)
 	jinyi_enabled = "--jinyi" in args
 	_load_zones()
 	_build_hud()
@@ -173,20 +175,13 @@ func _add_warm_light(holder: Node3D, at: Vector3, color: Color, energy: float, r
 	light.omni_range = range_m
 	light.light_volumetric_fog_energy = 2.0
 	holder.add_child(light)
+	# FX v1：篝火 = 火焰面片+光晕+余烬，石灯笼 = 小火焰+光晕
+	#（此前只有发光球体）。at 为光源点：篝火地面在 at 下方 0.9m，
+	# 灯笼 at 即灯室中心。
 	if flame:
-		var mesh := SphereMesh.new()
-		mesh.radius = 0.16
-		mesh.height = 0.45
-		var glow := StandardMaterial3D.new()
-		glow.albedo_color = Color(1.0, 0.48, 0.12)
-		glow.emission_enabled = true
-		glow.emission = Color(1.0, 0.25, 0.04)
-		glow.emission_energy_multiplier = 3.0
-		var instance := MeshInstance3D.new()
-		instance.mesh = mesh
-		instance.material_override = glow
-		instance.position = at
-		holder.add_child(instance)
+		fx.make_campfire(at - Vector3.UP * 0.78)
+	else:
+		fx.make_lantern(at)
 
 func _build_air_walls() -> void:
 	# 可活动区外围空气墙：山环在视觉上收口，碰撞上用四面隐形墙兜底，
