@@ -15,6 +15,11 @@ const HEIGHT_PIXELS := 1537
 const HEIGHT_SCALE := 40.0
 const HEIGHT_OFFSET := -4.0
 const COLLISION_STEP := 1.0
+# Heightmap is 1537px over 384m = 4px/m. Tile mesh/collision vertices are
+# 1m apart, so pixel sampling must step 4px per vertex (scene-integration
+# fix 2026-12-22: previously stepped 1px, so mesh+collision sampled only
+# the NW quadrant stretched 4x and never matched height_at()/layout).
+const HEIGHT_PX_PER_M := 4
 const PBR_MATERIAL_PATH := "res://art/terrain/field_v5_pbr.tres"
 const PBR_TEX_DIR := "res://art/terrain/textures/"
 const PBR_LAYERS := ["snow", "rock", "dirt", "grass"]
@@ -97,8 +102,8 @@ func _build_terrain() -> void:
 	var img := height_image
 	for tz in TILE_COUNT:
 		for tx in TILE_COUNT:
-			var x0 := tx * int(TILE_SIZE / COLLISION_STEP)
-			var z0 := tz * int(TILE_SIZE / COLLISION_STEP)
+			var x0 := tx * int(TILE_SIZE / COLLISION_STEP) * HEIGHT_PX_PER_M
+			var z0 := tz * int(TILE_SIZE / COLLISION_STEP) * HEIGHT_PX_PER_M
 			var tile := _make_tile(x0, z0)
 			tile.position = Vector3(-MAP_SIZE * 0.5 + tx * TILE_SIZE, 0.0, -MAP_SIZE * 0.5 + tz * TILE_SIZE)
 			add_child(tile)
@@ -113,8 +118,8 @@ func _build_terrain() -> void:
 			data.resize(33 * 33)
 			for z in 33:
 				for x in 33:
-					var ix := clampi(x0 + x, 0, img.get_width() - 1)
-					var iz := clampi(z0 + z, 0, img.get_height() - 1)
+					var ix := clampi(x0 + x * HEIGHT_PX_PER_M, 0, img.get_width() - 1)
+					var iz := clampi(z0 + z * HEIGHT_PX_PER_M, 0, img.get_height() - 1)
 					data[z * 33 + x] = img.get_pixel(ix, iz).r * HEIGHT_SCALE + HEIGHT_OFFSET
 			height_shape.map_data = data
 			collision.shape = height_shape
@@ -161,8 +166,8 @@ func _make_tile(x0: int, z0: int) -> MeshInstance3D:
 	var indices := PackedInt32Array()
 	for z in 33:
 		for x in 33:
-			var ix := clampi(x0 + x, 0, height_image.get_width() - 1)
-			var iz := clampi(z0 + z, 0, height_image.get_height() - 1)
+			var ix := clampi(x0 + x * HEIGHT_PX_PER_M, 0, height_image.get_width() - 1)
+			var iz := clampi(z0 + z * HEIGHT_PX_PER_M, 0, height_image.get_height() - 1)
 			var h := height_image.get_pixel(ix, iz).r * HEIGHT_SCALE + HEIGHT_OFFSET
 			vertices.append(Vector3(x * COLLISION_STEP, h, z * COLLISION_STEP))
 			normals.append(_height_normal(ix, iz))
@@ -190,10 +195,10 @@ func _make_tile(x0: int, z0: int) -> MeshInstance3D:
 	return instance
 
 func _height_normal(ix: int, iz: int) -> Vector3:
-	var l := height_image.get_pixel(maxi(0, ix - 1), iz).r * HEIGHT_SCALE + HEIGHT_OFFSET
-	var r := height_image.get_pixel(mini(height_image.get_width() - 1, ix + 1), iz).r * HEIGHT_SCALE + HEIGHT_OFFSET
-	var b := height_image.get_pixel(ix, maxi(0, iz - 1)).r * HEIGHT_SCALE + HEIGHT_OFFSET
-	var f := height_image.get_pixel(ix, mini(height_image.get_height() - 1, iz + 1)).r * HEIGHT_SCALE + HEIGHT_OFFSET
+	var l := height_image.get_pixel(maxi(0, ix - HEIGHT_PX_PER_M), iz).r * HEIGHT_SCALE + HEIGHT_OFFSET
+	var r := height_image.get_pixel(mini(height_image.get_width() - 1, ix + HEIGHT_PX_PER_M), iz).r * HEIGHT_SCALE + HEIGHT_OFFSET
+	var b := height_image.get_pixel(ix, maxi(0, iz - HEIGHT_PX_PER_M)).r * HEIGHT_SCALE + HEIGHT_OFFSET
+	var f := height_image.get_pixel(ix, mini(height_image.get_height() - 1, iz + HEIGHT_PX_PER_M)).r * HEIGHT_SCALE + HEIGHT_OFFSET
 	return Vector3(l - r, 2.0 * COLLISION_STEP, b - f).normalized()
 
 func _build_environment() -> void:

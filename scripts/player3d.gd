@@ -57,6 +57,7 @@ var flash: StandardMaterial3D
 var arcs: Array = []
 var anim_player: AnimationPlayer
 var cur_anim := ""
+var bounds_half := 29.25 # 活动边界半宽：竞技场默认 29.25，雪原 play3d 设为 109.25
 
 func setup(owner_stage: Node) -> void:
 	stage = owner_stage
@@ -250,8 +251,8 @@ func _physics_process(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	move_and_slide()
-	position.x = clampf(position.x, -29.25, 29.25)
-	position.z = clampf(position.z, -29.25, 29.25)
+	position.x = clampf(position.x, -bounds_half, bounds_half)
+	position.z = clampf(position.z, -bounds_half, bounds_half)
 
 func start_attack(index: int) -> void:
 	state = "attack"

@@ -1,12 +1,37 @@
 extends "res://scripts/combat3d.gd"
 ## 可玩 v1：三波波次制（3/4/5）+ 胜负结算 + R 重开 + 新镜头默认。
-## 复用 combat3d 的竞技场、HUD、相机、顿帧与自动战斗驱动，只重写流程层。
+## 复用 combat3d 的 HUD、相机、顿帧与自动战斗驱动，只重写流程层。
+## 场景集成包（2026-12-22）：灰盒竞技场换成 field_v5 雪原——出生点对齐
+## layout 的 spawn 区，三波刷怪对齐 mob1 → mob2 → boss 战斗区，敌人
+## 在玩家进入战斗区范围前休眠待命（不跨图追人），进入后激活。
 ## --demo 自动战斗；--god 玩家不受伤害（自动跑通全程用）；--capture 预定时刻截帧存 play_%d.png。
 
 const HERO_MODEL := "res://art/models/feisun_s2.glb"
+const FIELD_SCENE := "res://scenes/field_v5.tscn"
+const LAYOUT_PATH := "res://data/field_v5_layout.json"
 const WAVE_COUNTS := [3, 4, 5]
+const WAVE_ZONE_IDS := ["mob1", "mob2", "boss"]
+const ZONE_NAMES := {
+	"spawn": "出生点",
+	"mob1": "雪原营地",
+	"mob2": "冻溪营地",
+	"boss": "Boss 场",
+}
+## 玩家距战斗区中心多近时激活该波敌人（米）。战斗区半径 13–22m，
+## 取 26m 让玩家在区外缘就能看到敌人起身迎战，而不是贴脸才动。
+const AGGRO_RANGE := 26.0
+## 可活动区半宽（layout walkable core |x|,|z| <= 110），空气墙与玩家钳制共用。
+const WALKABLE_HALF := 110.0
 const INTERMISSION := 2.0
 const PLAY_CAPTURE_TIMES := [2.0, 6.0, 12.0, 20.0]
+## 道具遮挡淡出半径（米），按 field_v5.gd 的实例命名前缀匹配。
+const OCCLUDER_RADII := {
+	"torii_broken": 2.6,
+	"torii": 3.4,
+	"dead_trees": 1.3,
+	"stone_groups": 2.0,
+	"stone_lanterns": 0.8,
+}
 
 var god_mode := false
 var jinyi_enabled := false
@@ -15,6 +40,10 @@ var phase := "fighting"
 var phase_t := 0.0
 var clear_time := -1.0
 var _wave_label: Label
+var _field: Node3D
+var _zones: Dictionary = {}
+var _wave_zone_center := Vector2.ZERO
+var _wave_active := false
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -22,16 +51,22 @@ func _ready() -> void:
 	_capture = "--capture" in args
 	god_mode = "--god" in args
 	jinyi_enabled = "--jinyi" in args
+	_load_zones()
 	_build_hud()
 	_build_play_hud()
-	_build_arena()
+	_build_field()
 	fighter = Player3D.new()
-	fighter.position = Vector3(0, 0.05, 3)
+	var spawn := _zone_center("spawn")
+	fighter.position = Vector3(spawn.x, _ground_y(spawn.x, spawn.y) + 0.05, spawn.y)
 	add_child(fighter)
 	if ResourceLoader.exists(HERO_MODEL):
 		fighter.model_path = HERO_MODEL
+	fighter.bounds_half = WALKABLE_HALF - 0.75
 	fighter.setup(self)
 	_hero = fighter
+	var weather := _field.get_node_or_null("Weather")
+	if weather != null and weather.has_method("set_follow"):
+		weather.set_follow(fighter)
 	_build_camera()
 	_pitch = -deg_to_rad(45.0)
 	_distance = 16.0
@@ -43,6 +78,150 @@ func _ready() -> void:
 	else:
 		print("PLAY hero model=", fighter.model_path, " anims=NONE")
 	_start_wave(1)
+
+# ---------------------------------------------------------------------------
+# 雪原接线：field_v5 场景实例 + 规格 C6.1 月光 + 篝火/石灯笼暖光 +
+# 边界空气墙 + 道具遮挡淡出半径。地形/道具/雾团/Decal/飘雪全部来自
+# field_v5.tscn 本身（装配见 docs/FIELD_V5_INTEGRATION_REPORT.md）。
+# ---------------------------------------------------------------------------
+
+func _load_zones() -> void:
+	var f := FileAccess.open(LAYOUT_PATH, FileAccess.READ)
+	if f == null:
+		push_warning("play3d: layout missing: %s" % LAYOUT_PATH)
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if typeof(parsed) != TYPE_DICTIONARY:
+		push_warning("play3d: layout JSON invalid")
+		return
+	for zone in parsed.get("zones", []):
+		var center: Array = zone["center"]
+		_zones[String(zone["id"])] = {
+			"center": Vector2(float(center[0]), float(center[1])),
+			"radius": float(zone.get("radius", 12.0)),
+		}
+
+func _zone_center(id: String) -> Vector2:
+	var zone: Dictionary = _zones.get(id, {})
+	return zone.get("center", Vector2.ZERO)
+
+func _zone_radius(id: String) -> float:
+	var zone: Dictionary = _zones.get(id, {})
+	return float(zone.get("radius", 12.0))
+
+func _ground_y(x: float, z: float) -> float:
+	if _field != null and _field.has_method("height_at"):
+		return _field.height_at(x, z)
+	return 0.0
+
+func _build_field() -> void:
+	var packed := load(FIELD_SCENE) as PackedScene
+	_field = packed.instantiate() as Node3D
+	_field.name = "FieldV5"
+	add_child(_field)
+	# PreviewCamera 是 field 场景的预览镜头，可玩场景用 CameraRig3D。
+	var preview := _field.get_node_or_null("PreviewCamera")
+	if preview != null:
+		preview.queue_free()
+	_build_moonlight()
+	_build_warm_lights()
+	_build_air_walls()
+	_tag_occluder_radii()
+
+func _build_moonlight() -> void:
+	# 规格 C6.1：冷月光 (0.70,0.78,1.0) 能量 1.0、仰角 35°、PSSM 4 级、
+	# 阴影距离 70m、体积雾能量 1.0。方位取侧逆光（默认镜头朝北时从西北来）。
+	var moon := DirectionalLight3D.new()
+	moon.name = "Moonlight"
+	moon.light_color = Color(0.70, 0.78, 1.0)
+	moon.light_energy = 1.0
+	moon.light_volumetric_fog_energy = 1.0
+	moon.shadow_enabled = true
+	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	moon.directional_shadow_max_distance = 70.0
+	moon.directional_shadow_blend_splits = true
+	moon.rotation_degrees = Vector3(-35.0, -35.0, 0.0)
+	add_child(moon)
+
+func _build_warm_lights() -> void:
+	# 规格 A1.3：暖色点光挂在篝火/石灯笼点缀物上，体积雾能量 2.0（A1.2）。
+	# 点位读 layout 单一事实源，与 field_v5.gd 的道具摆位同源。
+	var f := FileAccess.open(LAYOUT_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	var props: Dictionary = parsed.get("props", {})
+	var holder := Node3D.new()
+	holder.name = "WarmLights"
+	add_child(holder)
+	for entry in props.get("campfires", []):
+		var pos: Array = entry["pos"]
+		var at := Vector3(float(pos[0]), _ground_y(float(pos[0]), float(pos[1])) + 0.9, float(pos[1]))
+		_add_warm_light(holder, at, Color(1.0, 0.45, 0.15), 2.5, 10.0, true)
+	for entry in props.get("stone_lanterns", []):
+		var pos: Array = entry["pos"]
+		var at := Vector3(float(pos[0]), _ground_y(float(pos[0]), float(pos[1])) + 1.3, float(pos[1]))
+		_add_warm_light(holder, at, Color(1.0, 0.6, 0.3), 1.6, 7.0, false)
+
+func _add_warm_light(holder: Node3D, at: Vector3, color: Color, energy: float, range_m: float, flame: bool) -> void:
+	var light := OmniLight3D.new()
+	light.position = at
+	light.light_color = color
+	light.light_energy = energy
+	light.omni_range = range_m
+	light.light_volumetric_fog_energy = 2.0
+	holder.add_child(light)
+	if flame:
+		var mesh := SphereMesh.new()
+		mesh.radius = 0.16
+		mesh.height = 0.45
+		var glow := StandardMaterial3D.new()
+		glow.albedo_color = Color(1.0, 0.48, 0.12)
+		glow.emission_enabled = true
+		glow.emission = Color(1.0, 0.25, 0.04)
+		glow.emission_energy_multiplier = 3.0
+		var instance := MeshInstance3D.new()
+		instance.mesh = mesh
+		instance.material_override = glow
+		instance.position = at
+		holder.add_child(instance)
+
+func _build_air_walls() -> void:
+	# 可活动区外围空气墙：山环在视觉上收口，碰撞上用四面隐形墙兜底，
+	# 防玩家翻过缓坡跑出地图。墙高 24m 覆盖边缘地形起伏。
+	var holder := Node3D.new()
+	holder.name = "AirWalls"
+	add_child(holder)
+	var span := WALKABLE_HALF * 2.0 + 2.0
+	var walls := [
+		[Vector3(0.0, 8.0, -WALKABLE_HALF - 0.5), Vector3(span, 24.0, 1.0)],
+		[Vector3(0.0, 8.0, WALKABLE_HALF + 0.5), Vector3(span, 24.0, 1.0)],
+		[Vector3(-WALKABLE_HALF - 0.5, 8.0, 0.0), Vector3(1.0, 24.0, span)],
+		[Vector3(WALKABLE_HALF + 0.5, 8.0, 0.0), Vector3(1.0, 24.0, span)],
+	]
+	for i in walls.size():
+		var body := StaticBody3D.new()
+		body.name = "AirWall_%d" % i
+		body.collision_layer = 1
+		body.collision_mask = 0
+		body.position = walls[i][0]
+		var collision := CollisionShape3D.new()
+		var shape := BoxShape3D.new()
+		shape.size = walls[i][1]
+		collision.shape = shape
+		body.add_child(collision)
+		holder.add_child(body)
+
+func _tag_occluder_radii() -> void:
+	# field_v5.gd 已把 46 个道具注册进 occluder 组；这里按类别给淡出半径，
+	# _build_camera 标记时会读 fade_radius meta。torii_broken 必须先于 torii 匹配。
+	for node in get_tree().get_nodes_in_group("occluder"):
+		for prefix in OCCLUDER_RADII.keys():
+			if String(node.name).begins_with(prefix):
+				node.set_meta("fade_radius", OCCLUDER_RADII[prefix])
+				break
 
 func _build_play_hud() -> void:
 	var layer := CanvasLayer.new()
@@ -62,23 +241,41 @@ func _start_wave(n: int) -> void:
 	wave = n
 	enemies.clear()
 	var count: int = WAVE_COUNTS[n - 1]
+	var zone_id: String = WAVE_ZONE_IDS[n - 1]
+	_wave_zone_center = _zone_center(zone_id)
+	_wave_active = false
+	var ring := minf(_zone_radius(zone_id) * 0.55, 9.0)
 	for i in count:
 		var a := TAU * float(i) / float(count) + float(n) * 0.7
+		var ex := _wave_zone_center.x + sin(a) * ring
+		var ez := _wave_zone_center.y + cos(a) * ring
 		var enemy := Enemy3D.new()
-		enemy.position = Vector3(sin(a) * 12.0, 0.05, cos(a) * 12.0)
+		enemy.position = Vector3(ex, _ground_y(ex, ez) + 0.05, ez)
 		add_child(enemy)
 		enemy.setup(self, fighter)
+		# 休眠待命：玩家进入战斗区范围前不追人（动画仍播 idle）。
+		enemy.set_physics_process(false)
 		enemies.append(enemy)
 	if jinyi_enabled and n == 2:
 		var jinyi := Enemy3D.new()
-		jinyi.position = Vector3(4.0, 3.0, 4.0)
+		var jx := _wave_zone_center.x + 4.0
+		var jz := _wave_zone_center.y + 4.0
+		jinyi.position = Vector3(jx, _ground_y(jx, jz) + 3.0, jz)
 		add_child(jinyi)
 		jinyi.setup(self, fighter, true)
+		jinyi.set_physics_process(false)
 		enemies.append(jinyi)
 	phase = "fighting"
 	phase_t = 0.0
 	_result.text = ""
-	print("PLAY wave ", n, " start count=", count)
+	print("PLAY wave ", n, " start count=", count, " zone=", zone_id)
+
+func _activate_wave() -> void:
+	_wave_active = true
+	for e in enemies:
+		if is_instance_valid(e):
+			e.set_physics_process(true)
+	print("PLAY wave ", wave, " active zone=", WAVE_ZONE_IDS[wave - 1])
 
 func _alive_count() -> int:
 	var alive := 0
@@ -106,6 +303,10 @@ func _physics_process(delta: float) -> void:
 		fighter.direction = Vector3.ZERO
 		fighter.attack = false
 		fighter.jump = false
+	if phase == "fighting" and not _wave_active:
+		var flat := Vector2(fighter.position.x, fighter.position.z)
+		if flat.distance_to(_wave_zone_center) <= AGGRO_RANGE:
+			_activate_wave()
 	_update_camera()
 	if is_instance_valid(_health):
 		_health.size.x = 200.0 * float(fighter.hp) / 100.0
@@ -114,7 +315,12 @@ func _physics_process(delta: float) -> void:
 		return
 	_flow(delta)
 	if is_instance_valid(_wave_label):
-		_wave_label.text = "第 %d / %d 波 · 余敌 %d" % [wave, WAVE_COUNTS.size(), _alive_count()]
+		var zone_name: String = ZONE_NAMES.get(WAVE_ZONE_IDS[wave - 1], "")
+		if phase == "fighting" and not _wave_active:
+			var flat := Vector2(fighter.position.x, fighter.position.z)
+			_wave_label.text = "第 %d / %d 波 · 前往%s（%d 米）" % [wave, WAVE_COUNTS.size(), zone_name, int(flat.distance_to(_wave_zone_center))]
+		else:
+			_wave_label.text = "第 %d / %d 波 · %s · 余敌 %d" % [wave, WAVE_COUNTS.size(), zone_name, _alive_count()]
 
 func _flow(delta: float) -> void:
 	if phase == "fighting":
