@@ -62,7 +62,8 @@ func _run() -> void:
 		ok = false
 	var expected := {"torii": 2, "torii_broken": 4, "stone_groups": 14,
 		"dead_trees": 24, "stone_lanterns": 2, "campfires": 2,
-		"ice_shards": 34, "rubble_patches": 10, "far_mountains": 1}
+		"ice_shards": 34, "rubble_patches": 10, "far_mountains": 1,
+		"altar": 2, "dry_grass": 40, "snow_peak": 3}
 	for key in expected.keys():
 		if int(counts.get(key, 0)) != expected[key]:
 			print("ASSEMBLY FAIL count ", key, " = ", counts.get(key, 0), " expected ", expected[key])
@@ -70,12 +71,12 @@ func _run() -> void:
 	if fog_count != 8 or decal_count != 6:
 		print("ASSEMBLY FAIL fog/decals count")
 		ok = false
-	# Scene-map redesign: snow skirts under grounded props (58) and a
+	# Scene-map redesign: snow skirts under grounded props (100: 58 + altar/dry-grass local props) and a
 	# code-added collision cylinder inside each campfire instance.
 	var skirts := field.get_node_or_null("PropSkirts")
 	var skirt_count := skirts.get_child_count() if skirts != null else 0
 	print("ASSEMBLY snow_skirts=", skirt_count)
-	if skirt_count != 58:
+	if skirt_count != 100:
 		print("ASSEMBLY FAIL snow_skirts count")
 		ok = false
 	var campfire := props.get_node_or_null("campfires_0")

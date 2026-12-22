@@ -32,7 +32,37 @@ const FOG_NOISE_PATH := "res://art/terrain/fog_density_noise.tres"
 const CRACK_ALBEDO_PATH := "res://art/terrain/decals/crack_decal_albedo.png"
 const CRACK_NORMAL_PATH := "res://art/terrain/decals/crack_nor_gl_1k.jpg"
 ## Categories registered in the `occluder` group for camera fade (spec C6.3).
-const OCCLUDER_CATEGORIES := ["torii", "torii_broken", "dead_trees", "stone_groups", "stone_lanterns"]
+const OCCLUDER_CATEGORIES := ["torii", "torii_broken", "dead_trees", "stone_groups", "stone_lanterns", "altar"]
+## Local TRELLIS.2 props (2026-12-22, Quinn: replace placeholders with the
+## 4090-generated set). GLBs are unit-normalized, centered at origin, Y-up;
+## size/min_y measured from accessor bounds. target = world height (or width
+## when by_width). colliders: [x_offset_m, radius_m, height_m] cylinders in
+## prop-local space (placeholder `-col` proxies replaced by these).
+const LOCAL_PROPS := {
+	"torii": {"file": "prop_torii_game.glb", "size_y": 0.995, "min_y": -0.497, "target": 5.6,
+		"colliders": [[-1.75, 0.34, 5.0], [1.75, 0.34, 5.0]]},
+	"torii_broken": {"file": "prop_broken_torii_game.glb", "size_y": 0.897, "min_y": -0.449, "target": 4.4,
+		"colliders": [[-1.55, 0.34, 4.0], [1.55, 0.34, 2.2]]},
+	"stone_lanterns": {"file": "prop_lantern_game.glb", "size_y": 1.003, "min_y": -0.503, "target": 1.9,
+		"colliders": [[0.0, 0.40, 1.9]]},
+	"campfires": {"file": "prop_campfire_game.glb", "size_y": 1.001, "min_y": -0.502, "target": 1.7,
+		"colliders": []},
+	"dead_trees": {"file": "prop_deadtree_game.glb", "size_y": 1.005, "min_y": -0.504, "target": 6.8,
+		"colliders": [[0.0, 0.55, 3.0]]},
+	"ice_shards": {"file": "prop_ice_game.glb", "size_x": 1.001, "min_y": -0.334, "target": 2.6, "by_width": true,
+		"colliders": []},
+	"rubble_patches": {"file": "prop_rubble_game.glb", "size_x": 0.957, "min_y": -0.184, "target": 4.4, "by_width": true,
+		"extra_sink": 0.12, "colliders": []},
+	"altar": {"file": "prop_altar_game.glb", "size_x": 1.005, "min_y": -0.303, "target": 7.5, "by_width": true,
+		"colliders": [[0.0, 2.9, 3.0]]},
+	"dry_grass": {"file": "prop_grass_game.glb", "size_x": 0.985, "min_y": -0.466, "target": 1.7, "by_width": true,
+		"colliders": []},
+	"snow_peak": {"file": "prop_peak_game.glb", "size_y": 1.002, "min_y": -0.501, "target": 95.0,
+		"colliders": []},
+}
+## Stone groups keep the a/b/c size ladder via target width.
+const STONE_WIDTHS := {"a": 3.8, "b": 3.2, "c": 2.6}
+const STONE_DEF := {"file": "prop_stones_game.glb", "size_x": 0.991, "min_y": -0.313, "by_width": true}
 ## FogVolume / crack-decal points live in data/field_v5_layout.json
 ## (fog_points / crack_points, scene-map redesign 2026-12-22) so the map
 ## design stays in the single data source. These consts are only fallbacks
@@ -49,7 +79,7 @@ const CRACK_POINTS := [
 const SKIRT_RADIUS := {
 	"torii": 3.6, "torii_broken": 3.4, "stone_lanterns": 1.5,
 	"campfires": 2.0, "stone_groups": 3.0, "dead_trees": 1.8,
-	"rubble_patches": 2.6,
+	"rubble_patches": 2.6, "altar": 4.4, "dry_grass": 1.1,
 }
 ## far_mountains ring colors as authored in tools/build_props.py.
 const FAR_RING_COLORS := [Color(0.30, 0.36, 0.50), Color(0.38, 0.44, 0.58), Color(0.46, 0.51, 0.64)]
@@ -251,19 +281,42 @@ func _prop_scene(file: String) -> PackedScene:
 		_prop_scenes[file] = load(PROP_DIR + file) as PackedScene
 	return _prop_scenes[file]
 
-func _place_prop(holder: Node3D, file: String, category: String, idx: int,
+func _place_prop(holder: Node3D, def: Dictionary, category: String, idx: int,
 		x: float, z: float, yaw_deg: float, sink_m: float) -> void:
-	var scene := _prop_scene(file)
+	var scene := _prop_scene(String(def["file"]))
 	if scene == null:
-		push_warning("Field v5: prop scene missing: %s" % file)
+		push_warning("Field v5: prop scene missing: %s" % def["file"])
 		return
 	var inst := scene.instantiate() as Node3D
 	inst.name = "%s_%d" % [category, idx]
-	inst.position = Vector3(x, height_at(x, z) - sink_m, z)
+	# Unit-normalized GLB centered at origin: scale to world target, then
+	# lift so the measured min_y sits on the terrain (minus layout sink).
+	var basis_size := float(def["size_x"]) if def.get("by_width", false) else float(def["size_y"])
+	var s := float(def["target"]) / basis_size
+	inst.scale = Vector3.ONE * s
+	var ground_y := height_at(x, z) if category != "snow_peak" else -2.0
+	inst.position = Vector3(x, ground_y - sink_m - float(def.get("extra_sink", 0.0)) - float(def["min_y"]) * s, z)
 	inst.rotation_degrees = Vector3(0.0, yaw_deg, 0.0)
 	if category in OCCLUDER_CATEGORIES:
 		inst.add_to_group("occluder")
 	holder.add_child(inst)
+	# Simple cylinder colliders replacing the placeholder GLBs' `-col`
+	# proxies. Added in world scale: parent counter-scales via 1/s on the
+	# body so radius/height below are meters.
+	for col in def.get("colliders", []):
+		var body := StaticBody3D.new()
+		body.name = "col_%s_%d" % [category, idx]
+		body.collision_layer = 1
+		body.collision_mask = 0
+		body.position = Vector3(float(col[0]) / s, float(col[2]) * 0.5 / s + float(def["min_y"]), 0.0)
+		body.scale = Vector3.ONE / s
+		var collision := CollisionShape3D.new()
+		var cyl := CylinderShape3D.new()
+		cyl.radius = float(col[1])
+		cyl.height = float(col[2])
+		collision.shape = cyl
+		body.add_child(collision)
+		inst.add_child(body)
 	if category == "campfires":
 		# campfire.glb ships without a -col proxy (spec C5 wants a cylinder);
 		# add one here so the player cannot walk through the fire ring.
@@ -271,7 +324,8 @@ func _place_prop(holder: Node3D, file: String, category: String, idx: int,
 		body.name = "campfire_col_%d" % idx
 		body.collision_layer = 1
 		body.collision_mask = 0
-		body.position = Vector3(0.0, 0.4, 0.0)
+		body.position = Vector3(0.0, 0.4 / s + float(def["min_y"]), 0.0)
+		body.scale = Vector3.ONE / s
 		var collision := CollisionShape3D.new()
 		var cyl := CylinderShape3D.new()
 		cyl.radius = 0.85
@@ -288,37 +342,40 @@ func _build_props() -> void:
 	holder.name = "Props"
 	add_child(holder)
 	var props: Dictionary = layout.get("props", {})
-	const FILE_FOR := {
-		"torii": "torii.glb",
-		"torii_broken": "torii_broken.glb",
-		"stone_lanterns": "stone_lantern.glb",
-		"campfires": "campfire.glb",
-		"ice_shards": "ice_shards.glb",
-		"rubble_patches": "rubble_patch.glb",
-	}
 	for category in props.keys():
 		if category == "far_mountains":
 			_place_far_mountains(holder)
 			continue
-		var entries: Array = props[category]
-		for i in entries.size():
-			var entry: Dictionary = entries[i]
-			var pos: Array = entry["pos"]
-			var file := ""
-			if category == "stone_groups":
-				file = "stone_group_%s.glb" % String(entry.get("variant", "a"))
-			elif category == "dead_trees":
-				file = "dead_tree_a.glb" if i % 2 == 0 else "dead_tree_b.glb"
-			else:
-				file = String(FILE_FOR.get(category, ""))
-			if file == "":
-				push_warning("Field v5: no GLB mapping for prop category %s" % category)
-				continue
-			var x := float(pos[0])
-			var z := float(pos[1])
-			var yaw := float(entry.get("yaw_deg", _hash_yaw(x, z)))
-			var sink := float(entry.get("sink_m", 0.0))
-			_place_prop(holder, file, category, i, x, z, yaw, sink)
+		_place_category(holder, category, props[category])
+	# Formerly tripo_pending (altar / dry grass / snow peak): local models
+	# now exist, place at the reserved layout positions.
+	var pending: Dictionary = layout.get("tripo_pending", {})
+	_place_category(holder, "altar", pending.get("altar", []))
+	_place_category(holder, "dry_grass", pending.get("dry_grass_clusters", []))
+	_place_category(holder, "snow_peak", pending.get("snow_peak", []))
+
+func _place_category(holder: Node3D, category: String, entries: Array) -> void:
+	for i in entries.size():
+		var entry: Dictionary = entries[i]
+		var pos: Array = entry["pos"]
+		var def: Dictionary
+		if category == "stone_groups":
+			def = STONE_DEF.duplicate()
+			var w := float(STONE_WIDTHS.get(String(entry.get("variant", "a")), 3.2))
+			def["target"] = w
+			def["colliders"] = [[0.0, w * 0.32, w * 0.55]]
+		elif LOCAL_PROPS.has(category):
+			def = (LOCAL_PROPS[category] as Dictionary).duplicate()
+			if category == "dead_trees" and i % 2 == 1:
+				def["target"] = 6.1  # a/b silhouette ladder, one local model
+		else:
+			push_warning("Field v5: no local prop def for category %s" % category)
+			continue
+		var x := float(pos[0])
+		var z := float(pos[1])
+		var yaw := float(entry.get("yaw_deg", _hash_yaw(x, z)))
+		var sink := float(entry.get("sink_m", 0.0))
+		_place_prop(holder, def, category, i, x, z, yaw, sink)
 
 func _place_far_mountains(holder: Node3D) -> void:
 	# The GLB is authored in world coordinates (rings at 260/320/390m, base
@@ -371,6 +428,10 @@ func _build_skirts() -> void:
 	mat.vertex_color_use_as_albedo = true
 	mesh.surface_set_material(0, mat)
 	var props: Dictionary = layout.get("props", {})
+	var pending: Dictionary = layout.get("tripo_pending", {})
+	props = props.duplicate()
+	props["altar"] = pending.get("altar", [])
+	props["dry_grass"] = pending.get("dry_grass_clusters", [])
 	for category in SKIRT_RADIUS.keys():
 		var radius := float(SKIRT_RADIUS[category])
 		var entries: Array = props.get(category, [])
