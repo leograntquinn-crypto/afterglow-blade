@@ -77,17 +77,17 @@ func _run() -> void:
 		e.global_position = fighter.global_position + Vector3(60, 5, 60)
 		e.set_physics_process(false)
 	ok(fighter._sword != null, "sword attached")
-	# 初始收刀：blend=0，剑在左腰、剑尖朝后
-	ok(fighter.weapon_blend == 0.0 and fighter.weapon_target == 0.0, "initial sheathed")
+	# 初始悬浮：blend=0，剑在右后侧、刃尖朝上（Quinn 2026-12-22 选定悬浮剑）
+	ok(fighter.weapon_blend == 0.0 and fighter.weapon_target == 0.0, "initial hovering")
 	await process_frame
 	var seg := _sword_segment(fighter)
-	var pelvis := _bone_global(fighter, "Pelvis")
-	var to_sword: Vector3 = seg[0] - pelvis
+	var to_sword: Vector3 = seg[0] - fighter.global_position
 	var left: Vector3 = fighter.visual.global_transform.basis.x.normalized()
-	ok(to_sword.dot(left) > 0.10, "sheathed on left hip side=%.3f" % to_sword.dot(left))
+	ok(to_sword.dot(left) < -0.30, "hover right side=%.3f" % to_sword.dot(left))
+	ok(to_sword.dot(fighter.forward()) < -0.20, "hover rear=%.3f" % to_sword.dot(fighter.forward()))
 	var blade_dir: Vector3 = (seg[1] - seg[0]).normalized()
-	ok(blade_dir.dot(fighter.forward()) < -0.7,
-		"sheathed blade points backward dot=%.3f" % blade_dir.dot(fighter.forward()))
+	ok(blade_dir.dot(Vector3.UP) > 0.85,
+		"hover blade points up dot=%.3f" % blade_dir.dot(Vector3.UP))
 	# 走/跑全程采样间距（收刀状态）
 	var min_walk := 999.0
 	var min_run := 999.0
@@ -119,11 +119,11 @@ func _run() -> void:
 		"draw within 6 frames got=%d" % frames_to_draw)
 	# 手腕叠加：蓄力帧后仰为正、接触帧下压为负
 	fighter.state = "attack"
-	fighter.state_t = 3
+	fighter.state_t = fighter.contact_frame - 3
 	var windup_angle: float = fighter._wrist_angle_deg()
-	fighter.state_t = 6
+	fighter.state_t = fighter.contact_frame
 	var snap_angle: float = fighter._wrist_angle_deg()
-	fighter.state_t = 16
+	fighter.state_t = fighter.contact_frame + 6
 	var recover_angle: float = fighter._wrist_angle_deg()
 	print("WEAPONMOUNT wrist windup=%.1f snap=%.1f recover=%.1f" %
 		[windup_angle, snap_angle, recover_angle])
@@ -137,7 +137,7 @@ func _run() -> void:
 	for i in 90:
 		await physics_frame
 	ok(fighter.weapon_target == 0.0 and fighter.weapon_blend <= 0.001,
-		"auto sheath after 0.8s blend=%.3f" % fighter.weapon_blend)
+		"auto hover after 0.8s blend=%.3f" % fighter.weapon_blend)
 	# 格挡保持手持
 	fighter.start_guard()
 	for i in 10:

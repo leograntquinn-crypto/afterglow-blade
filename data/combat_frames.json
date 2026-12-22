@@ -168,7 +168,7 @@
       -0.95
     ],
     "sheath_delay_frames": 48,
-    "sheath_frames": 12,
+    "sheath_frames": 16,
     "sheath_offset_local_m": [
       0.24,
       -0.03,
@@ -184,7 +184,24 @@
       0.0,
       0.03
     ],
-    "note_knight_sheath": "Quinn 2026-12-22 截图红框收刀剑尖穿地（实测-0.195m）：骑士剑长1.74m/骨盆低，刃向y -0.30->-0.10抬平、锚点y -0.03->0，剑尖离地>5cm"
+    "note_knight_sheath": "Quinn 2026-12-22 截图红框收刀剑尖穿地（实测-0.195m）：骑士剑长1.74m/骨盆低，刃向y -0.30->-0.10抬平、锚点y -0.03->0，剑尖离地>5cm",
+    "hover_offset_local_m": [
+      -0.72,
+      0.9,
+      -0.52
+    ],
+    "hover_blade_dir_local": [
+      -0.18,
+      1.0,
+      -0.28
+    ],
+    "hover_bob_amp_m": 0.05,
+    "hover_bob_period_sec": 2.4,
+    "hover_sway_deg": 3.0,
+    "hover_follow_per_sec": 9.0,
+    "hover_arc_interval_sec": 0.9,
+    "hover_arc_radius_m": 0.55,
+    "note_hover": "Quinn 2026-12-22 选定悬浮剑：腰挂无论如何穿地/穿身，改右后侧肩高悬浮、刃尖朝上、浮动微旋+残光电弧，战斗飞入手中、0.8s无输入飞回；sheath_*参数保留仅作历史"
   },
   "wrist_overlay": {
     "axis_local": [

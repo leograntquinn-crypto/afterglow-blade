@@ -129,6 +129,9 @@ var _sword: Node3D
 var _sword_scale := 1.0
 var _sword_scale_vec := Vector3.ONE
 var _sword_rot_deg := Vector3.ZERO
+var _hover_pos := Vector3.ZERO # 悬浮剑平滑跟随位置（滞后防穿身）
+var _hover_init := false
+var _hover_arc_t := 0.0
 var _prev_sword_tip := Vector3.ZERO
 var _sword_tip_vel := Vector3.ZERO
 var _hand_attach: BoneAttachment3D
@@ -387,9 +390,10 @@ func _attach_sword(model: Node) -> void:
 		motes.mesh = mq
 		attach.add_child(motes)
 
-## ---- 武器挂载：收刀挂腰 / 拔刀手持（参数 data/combat_frames.json weapon_mount 段）----
-## 非战斗（移动/待机）剑挂左腰沿大腿外侧向后，避免走路穿模；
-## 攻击/格挡/反击/处决/大招拔刀手持，战斗结束 0.8s 无输入自动收刀。
+## ---- 武器挂载：悬浮剑 / 飞入手持（参数 data/combat_frames.json weapon_mount 段）----
+## Quinn 2026-12-22 选定：腰挂无论如何穿地/穿身，改剑平时悬浮右后侧肩高、
+## 刃尖朝上微倾、缓慢浮动微旋+残光电弧；攻击/格挡/反击/处决/大招飞入手中，
+## 0.8s 无输入飞回悬浮位。剑节点不换父级，全局变换插值（blend 0=悬浮 1=手持）。
 
 func _weapon_cfg_f(key: String, fallback: float) -> float:
 	return CombatConfig.num("weapon_mount", key, fallback)
@@ -419,41 +423,55 @@ func _update_weapon_mount() -> void:
 		else _weapon_cfg_f("sheath_frames", 12.0)
 	weapon_blend = move_toward(weapon_blend, weapon_target, 1.0 / maxf(frames, 1.0))
 
-func _sheath_transform() -> Transform3D:
-	# 腰挂目标：锚点跟随骨盆起伏，朝向跟随角色朝向（不吃骨盆扭转，防剑身扫腿）。
-	var pelvis_global := global_position + Vector3.UP * 0.9
-	if _skel != null and _pelvis_bone >= 0:
-		pelvis_global = _skel.global_transform * _skel.get_bone_global_pose(_pelvis_bone).origin
-	# 骑士剑长 1.74m 且骨盆低，通用参数剑尖扎地 -0.195m（Quinn 截图红框）：
-	# 骑士专用刃向抬平 + 锚点上移，剑尖离地 >5cm（probe_weapon_ground 实测）。
+func _hover_transform(delta: float) -> Transform3D:
+	# 悬浮目标：右后侧肩高，刃尖朝上微倾；位置平滑滞后跟随（转身/跑动不扫身），
+	# 上下浮动 + 微旋转，朝向跟随角色朝向。
 	var wm := CombatConfig.section("weapon_mount")
-	var offset_arr: Array = wm.get(
-		"knight_sheath_offset_local_m" if knight_mode else "sheath_offset_local_m",
-		[0.24, -0.03, 0.03])
-	var dir_arr: Array = wm.get(
-		"knight_sheath_blade_dir_local" if knight_mode else "sheath_blade_dir_local",
-		[0.10, -0.30, -0.95])
-	# 角色本地：+X 左、+Y 上、+Z 前（forward() = visual.basis.z）
+	var offset_arr: Array = wm.get("hover_offset_local_m", [-0.62, 0.9, -0.45])
+	var dir_arr: Array = wm.get("hover_blade_dir_local", [-0.18, 1.0, -0.28])
+	# 角色本地：+X 左、+Y 上、+Z 前（forward() = visual.basis.z）；右后 = -X/-Z
 	var offset_local := Vector3(float(offset_arr[0]), float(offset_arr[1]), float(offset_arr[2]))
 	var blade_local := Vector3(float(dir_arr[0]), float(dir_arr[1]), float(dir_arr[2])).normalized()
 	var facing := visual.global_transform.basis.orthonormalized()
-	var origin := pelvis_global + facing * offset_local
-	var blade_world := (facing * blade_local).normalized()
+	var t := Time.get_ticks_msec() / 1000.0
+	var bob := sin(t * TAU / maxf(_weapon_cfg_f("hover_bob_period_sec", 2.4), 0.1)) \
+		* _weapon_cfg_f("hover_bob_amp_m", 0.05)
+	var target := global_position + facing * offset_local + Vector3.UP * bob
+	if not _hover_init:
+		_hover_pos = target
+		_hover_init = true
+	else:
+		var k := 1.0 - exp(-_weapon_cfg_f("hover_follow_per_sec", 6.0) * maxf(delta, 0.0))
+		_hover_pos = _hover_pos.lerp(target, clampf(k, 0.0, 1.0))
+	# 微旋转：绕角色前轴缓慢摆动
+	var sway := deg_to_rad(_weapon_cfg_f("hover_sway_deg", 3.0)) * sin(t * TAU / 3.7)
+	var blade_world := (facing * blade_local).normalized().rotated(facing.z, sway)
 	var scale := 1.0
 	if _hand_attach != null:
 		scale = _hand_attach.global_transform.basis.get_scale().x
-	# 剑本地 -Z=刃向：z 轴取 -blade_world；各轴带剑自身缩放，
-	# 否则收刀时剑缩回原尺寸、拔刀插值中途涨大。
+	# 剑本地 -Z=刃向：z 轴取 -blade_world；各轴带剑自身缩放，防插值涨缩。
 	var z_axis := -blade_world
-	var x_axis := Vector3.UP.cross(z_axis).normalized()
+	var x_axis := facing.z.cross(z_axis).normalized()
+	if x_axis.length_squared() < 0.5:
+		x_axis = Vector3.RIGHT
 	var y_axis := z_axis.cross(x_axis).normalized()
 	return Transform3D(Basis(x_axis * _sword_scale_vec.x * scale,
 		y_axis * _sword_scale_vec.y * scale,
-		z_axis * _sword_scale_vec.z * scale), origin)
+		z_axis * _sword_scale_vec.z * scale), _hover_pos)
 
-func _apply_weapon_transform() -> void:
+func _apply_weapon_transform(delta: float) -> void:
 	if _sword == null or _hand_attach == null:
 		return
+	var hover_xf := _hover_transform(delta)
+	# 悬浮时残光电弧小特效：周期性在剑身缠绕一圈小电弧
+	if weapon_blend < 0.05:
+		_hover_arc_t -= delta
+		if _hover_arc_t <= 0.0:
+			_hover_arc_t = _weapon_cfg_f("hover_arc_interval_sec", 0.9)
+			var fx = stage.get("fx") if stage != null else null
+			if fx != null and fx.has_method("spawn_arc_wrap"):
+				fx.spawn_arc_wrap(_hover_pos + Vector3.UP * 0.55,
+					_weapon_cfg_f("hover_arc_radius_m", 0.55), 0.35)
 	if weapon_blend >= 0.999:
 		_sword.position = SWORD_POS
 		_sword.rotation_degrees = _sword_rot_deg
@@ -464,7 +482,7 @@ func _apply_weapon_transform() -> void:
 			deg_to_rad(_sword_rot_deg.y), deg_to_rad(_sword_rot_deg.z))).scaled(
 			_sword_scale_vec), SWORD_POS)
 	var w := weapon_blend * weapon_blend * (3.0 - 2.0 * weapon_blend)
-	_sword.global_transform = _sheath_transform().interpolate_with(hand_xf, w)
+	_sword.global_transform = hover_xf.interpolate_with(hand_xf, w)
 
 ## ---- 手腕叠加曲线（参数 data/combat_frames.json wrist_overlay 段）----
 ## 相对接触帧的倍率键：+1=蓄力后仰 windup_back_deg，-1=打击下压 snap_down_deg。
@@ -638,11 +656,11 @@ func _overlay(node: Node, enabled: bool) -> void:
 	for child in node.get_children():
 		_overlay(child, enabled)
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	# 手腕叠加角随攻击阶段走；武器变换在动画/骨骼更新后应用（process_priority=1000）。
 	if _wrist_modifier != null:
 		_wrist_modifier.angle_deg = _wrist_angle_deg() if weapon_blend > 0.5 else 0.0
-	_apply_weapon_transform()
+	_apply_weapon_transform(delta)
 	# 处决慢镜头按实时帧恢复（规格 D10.4）：15 实时帧 0.3，再 6 实时帧线性回 1.0。
 	if _execute_slow_start_msec > 0:
 		var elapsed_frames := float(Time.get_ticks_msec() - _execute_slow_start_msec) * 60.0 / 1000.0

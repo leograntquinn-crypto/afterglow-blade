@@ -33,7 +33,7 @@ func _init() -> void:
 		fighter.anim_player.play("run")
 		fighter.anim_player.seek(0.35, true)
 		fighter.anim_player.speed_scale = 0.0
-		fighter.call("_apply_weapon_transform")
+		fighter.call("_apply_weapon_transform", 0.016)
 		await _shot("res://captures_grunt_mixamo/knight_sheath_run.png")
 	scene.queue_free()
 	await process_frame
