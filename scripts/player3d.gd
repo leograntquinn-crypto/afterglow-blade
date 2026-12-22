@@ -105,6 +105,14 @@ var cancel_frame := CANCEL_FRAME
 # 前摇 12f×1.0 倍速推进 0.20s，起播点=峰值-0.20。
 var knight_atk_from := [0.70, 0.80, 0.90]
 var knight_atk_speeds := [1.0, 1.3, 0.9] # f0-11 前摇 / f12-23 打击 / f24-35 收招
+# Quinn 2026-12-22 判「最后一帧割裂、动作不流畅」：探针实测起手帧右手跳
+# 0.73m、取消衔接跳 0.67m、收招回待机 0.16m/帧（中段正常最大 0.067m），
+# 主因混合 0.03s 太短。修法：起手/取消混合 0.12s、收招提前 8f 以 0.35s
+# 混合回待机、速度曲线分段边界 smoothstep 过渡。参数 json knight_attack。
+var knight_blend_start := 0.12
+var knight_blend_recover := 0.35
+var knight_recover_blend_frame := 28
+var knight_speed_smooth_frames := 4.0
 var magnet_target: Node3D
 var magnet_remaining := 0.0
 var magnet_dir := Vector3.FORWARD
@@ -537,6 +545,10 @@ func _setup_animation(model: Node) -> void:
 		var ka_from: Array = CombatConfig.section("knight_attack").get("atk_from", [])
 		if ka_from.size() == 3:
 			knight_atk_from = [float(ka_from[0]), float(ka_from[1]), float(ka_from[2])]
+		knight_blend_start = CombatConfig.num("knight_attack", "blend_start", 0.12)
+		knight_blend_recover = CombatConfig.num("knight_attack", "blend_recover", 0.35)
+		knight_recover_blend_frame = CombatConfig.integer("knight_attack", "recover_blend_frame", 28)
+		knight_speed_smooth_frames = CombatConfig.num("knight_attack", "speed_smooth_frames", 4.0)
 		# 轨道路径是 %GeneralSkeleton:...；若导入器版本差异没改名，运行时补改名，
 		# 否则全部 Mixamo 轨道对不上骨骼、模型静止（Mac 4.6 疑似此因）。
 		var kskel := skel_check[0] as Skeleton3D
@@ -763,12 +775,24 @@ func _physics_process(delta: float) -> void:
 		if not _try_dodge_input() and not _try_guard_input():
 			match state:
 				"attack":
-					if knight_mode and anim_player != null:
-						# 接近原速：前摇 1.0/打击 1.3/收招 0.9，刃向峰值落在接触帧。
-						var phase_speed: float = knight_atk_speeds[0] if state_t < contact_frame \
-							else (knight_atk_speeds[1] if state_t < cancel_frame else knight_atk_speeds[2])
+					if knight_mode and anim_player != null and cur_anim.begins_with("attack"):
+						# 接近原速：前摇 1.0/打击 1.3/收招 0.9，刃向峰值落在接触帧；
+						# 分段边界 ±smooth 帧 smoothstep 过渡，防速度突变割裂。
+						var sm := knight_speed_smooth_frames
+						var phase_speed: float = knight_atk_speeds[0]
+						var t1 := smoothstep(float(contact_frame) - sm, float(contact_frame) + sm, float(state_t))
+						phase_speed = lerpf(phase_speed, knight_atk_speeds[1], t1)
+						var t2 := smoothstep(float(cancel_frame) - sm, float(cancel_frame) + sm, float(state_t))
+						phase_speed = lerpf(phase_speed, knight_atk_speeds[2], t2)
 						anim_speed = phase_speed
 						anim_player.speed_scale = phase_speed
+					if knight_mode and state_t == knight_recover_blend_frame \
+							and not buffered and buf_attack_age > ATTACK_BUFFER:
+						# 收招末段提前长混合回待机/跑，末帧姿态差摊到 0.35s。
+						if direction.length_squared() > 0.001:
+							_play_anim("run", 1.0, -1.0, true, knight_blend_recover)
+						else:
+							_play_anim("idle", 1.0, -1.0, true, knight_blend_recover)
 					if state_t == contact_frame - 1:
 						_spawn_slash_fx()
 					if state_t == contact_frame:
@@ -860,9 +884,11 @@ func _physics_process(delta: float) -> void:
 						_play_anim("jump", 1.5)
 					elif direction.length_squared() > 0.001:
 						var h_speed := Vector2(velocity.x, velocity.z).length()
-						_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED)
+						_play_anim("run", clampf(h_speed / MOVE_SPEED, 0.35, 1.0) * MOVE_SPEED / RUN_CLIP_SPEED,
+							-1.0, false, knight_blend_recover if cur_anim.begins_with("attack") else 0.12)
 					else:
-						_play_anim("idle", 1.0)
+						_play_anim("idle", 1.0, -1.0, false,
+							knight_blend_recover if cur_anim.begins_with("attack") else 0.12)
 					if buf_jump_age <= JUMP_BUFFER and is_on_floor():
 						velocity.y = JUMP_SPEED
 						buf_jump_age = 999
@@ -1277,7 +1303,7 @@ func start_attack(index: int) -> void:
 	# force=true 必须：同名片段还在播时不重启会让连招后段/连点看不到动作。
 	if knight_mode:
 		_play_anim("attack" + str(index + 1), knight_atk_speeds[0],
-			knight_atk_from[mini(index, 2)], true, 0.03)
+			knight_atk_from[mini(index, 2)], true, knight_blend_start)
 	elif index == 0:
 		_play_anim("attack1", atk1_speed, atk1_from, true, 0.03)
 	else:

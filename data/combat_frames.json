@@ -132,7 +132,12 @@
       1.0,
       1.3,
       0.9
-    ]
+    ],
+    "blend_start": 0.12,
+    "blend_recover": 0.35,
+    "recover_blend_frame": 28,
+    "speed_smooth_frames": 4.0,
+    "note_smooth": "Quinn 2026-12-22 判最后一帧割裂不流畅：起手/取消混合0.03->0.12s、收招28f起0.35s长混合回待机、速度曲线边界smoothstep过渡"
   },
   "poise": {
     "boss_max": 30,
