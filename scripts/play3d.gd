@@ -252,7 +252,7 @@ func _start_wave(n: int) -> void:
 		var enemy := Enemy3D.new()
 		enemy.position = Vector3(ex, _ground_y(ex, ez) + 0.05, ez)
 		add_child(enemy)
-		enemy.setup(self, fighter)
+		enemy.setup(self, fighter, false, n == 3 and i == 0)
 		# 休眠待命：玩家进入战斗区范围前不追人（动画仍播 idle）。
 		enemy.set_physics_process(false)
 		enemies.append(enemy)

@@ -13,6 +13,7 @@ const BREAK_FRAMES := 80
 const DEATH_FRAMES := 60
 const BODY_RADIUS := 0.32
 const JINYI_MODEL := "res://art/models/jinyi.glb"
+const BOSS_SKELETON_MODEL := "res://art/models/boss_skeleton_local.glb" # 4090 TRELLIS.2 本地生成减面版 60k 三角（Quinn令先看效果）
 const GRUNT_MODELS := ["res://art/models/enemy_grunt.glb", "res://art/models/grunt3d.glb", "res://art/models/corrupted_soldier.glb"]
 const FLY_HEIGHT := 3.0
 const FLY_SPEED := 2.2
@@ -66,6 +67,7 @@ var poise_bar: MeshInstance3D
 var death_t := 0
 var _rng := RandomNumberGenerator.new()
 var is_flying := false
+var is_boss_model := false
 var model_path := ""
 var anim_player: AnimationPlayer
 var cur_anim := ""
@@ -76,14 +78,20 @@ var _meshes: Array = []
 var _dissolved := false
 var snow_emitter: CPUParticles3D
 
-func setup(owner_stage: Node, target: CharacterBody3D, flying := false) -> void:
+func setup(owner_stage: Node, target: CharacterBody3D, flying := false, boss_model := false) -> void:
 	stage = owner_stage
 	player = target
 	is_flying = flying
+	is_boss_model = boss_model
+	if boss_model:
+		rank = "boss"
 	collision_layer = 4
 	collision_mask = 1 | 2 | 4
 	_rng.randomize()
-	if is_flying and ResourceLoader.exists(JINYI_MODEL):
+	if is_boss_model and ResourceLoader.exists(BOSS_SKELETON_MODEL):
+		model_path = BOSS_SKELETON_MODEL
+		_setup_asset_model()
+	elif is_flying and ResourceLoader.exists(JINYI_MODEL):
 		model_path = JINYI_MODEL
 		_setup_flying_model()
 	elif not is_flying and not GRUNT_MODELS.filter(func(p): return ResourceLoader.exists(p)).is_empty():
@@ -162,7 +170,7 @@ func _setup_asset_model() -> void:
 	stage._mesh_bounds(model, Transform3D.IDENTITY, bounds)
 	if not bounds.is_empty():
 		var box: AABB = bounds[0]
-		var factor := 1.7 / maxf(box.size.y, 0.001)
+		var factor := (2.8 if is_boss_model else 1.7) / maxf(box.size.y, 0.001)
 		model.scale = Vector3.ONE * factor
 		model.position = Vector3(-box.get_center().x, -box.position.y, -box.get_center().z) * factor
 	var aps := model.find_children("*", "AnimationPlayer", true, false)
