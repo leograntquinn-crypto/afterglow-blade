@@ -4,8 +4,8 @@ const CombatConfig := preload("res://scripts/combat_config.gd")
 const MOVE_SPEED := 4.2
 const RUN_CLIP_SPEED := 4.2 # S2 run 按 A 路线重做后自然速度实测 4.20 m/s（4b），播放倍率 = 4.2/4.2 = 1.0，第 1 轮临时补丁就此恢复
 const ATTACK1_PLAY_SPEED := 2.71 # attack1 片段 0.875s、接触帧 6.5@24fps=0.271s；对齐代码 CONTACT_FRAME 6/60=0.1s → 0.271/0.1=2.71，从 0 起播第一刀完整可见
-const ATTACK2_PLAY_SPEED := 7.42
-const ATTACK2_PLAY_FROM := 1.30 # attack2 挥砍峰值 f49@24fps=2.042s；1.30+7.42*0.1=2.04 接触对齐不变。旧值 1.54/5.0 起播即举刀位、首帧跳变 41.8px；1.30 起播举剑摊到 4 帧、跳变 32.7px（可读性返工 2026-12-22 实测）
+const ATTACK2_PLAY_SPEED := 6.70
+const ATTACK2_PLAY_FROM := 1.42 # 蓄力返工 2026-12-22：1.42+6.70*0.1=2.09s=片段 f50.2 接触对齐 CONTACT_FRAME 6；旧 1.30/7.42 手速峰值落在接触帧之后（游戏帧增量 g6=0.309<g7=0.331），新参数蓄力减速停顿→爆发峰值在接触帧（g5=0.147→g6=0.379，资产侧量测）
 const ACCEL := 28.0 # 起步/停步加速度（Fable 指导 ②.1：25–30 m/s²，约 0.15s 到满速/停稳）
 const JUMP_SPEED := 5.2
 const GRAVITY := 15.68

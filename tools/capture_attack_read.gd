@@ -171,9 +171,9 @@ func _run() -> void:
 		ap.seek(opt_from if opt_from >= 0 else 0.0, true)
 		total_frames = 30
 	else:
-		ap.speed_scale = opt_speed if opt_speed > 0 else 5.0
+		ap.speed_scale = opt_speed if opt_speed > 0 else 6.70
 		ap.play("attack2", 0.12)
-		ap.seek(opt_from if opt_from >= 0 else 1.54, true)
+		ap.seek(opt_from if opt_from >= 0 else 1.42, true)
 		total_frames = 30
 	print("frame,tip_x,tip_y,delta_px,tip_world_y")
 	var prev := Vector2(-9999, -9999)
