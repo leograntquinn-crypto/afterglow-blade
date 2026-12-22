@@ -83,6 +83,19 @@ const SKIRT_RADIUS := {
 }
 ## far_mountains ring colors as authored in tools/build_props.py.
 const FAR_RING_COLORS := [Color(0.30, 0.36, 0.50), Color(0.38, 0.44, 0.58), Color(0.46, 0.51, 0.64)]
+## Scene ground pack (2026-12-22, 4090 local TRELLIS.2, Quinn: 场景地面没做).
+## Snow membrane tiles conform to height_at() so feet/collision are untouched;
+## arena top disc sits at terrain height in the boss zone; backdrop cards ring
+## the map in 8 directions (single card only covers one view direction).
+const SCENE_PACK_DIR := "res://art/terrain/scene_pack/"
+const SNOW_TILE_CENTERS := [
+	Vector2(-46, 46), Vector2(46, 46), Vector2(-46, -46), Vector2(46, -46),
+]
+const SNOW_MEMBRANE_LIFT := 0.04
+const ARENA_CENTER := Vector2(2, -66) # layout boss zone center
+const ARENA_DIAMETER := 23.0
+const ARENA_TOP_LOCAL_Y := 0.044 # measured inner-disc max y, unit-normalized GLB
+const BACKDROP_RING_COUNT := 8
 
 var _prop_scenes: Dictionary = {}
 
@@ -98,6 +111,7 @@ func _ready() -> void:
 		_build_terrain()
 		_build_environment()
 		_build_props()
+		_build_scene_pack()
 		_build_skirts()
 		_build_fog_volumes()
 		_build_ground_decals()
@@ -408,6 +422,113 @@ func _layout_points(key: String, fallback: Array) -> Array:
 		var pos: Array = entry
 		out.append(Vector2(float(pos[0]), float(pos[1])))
 	return out
+
+# Scene ground pack: snow membrane + boss arena + backdrop card ring.
+# Visual only — terrain collision and height_at() gameplay heights unchanged.
+func _build_scene_pack() -> void:
+	var holder := Node3D.new()
+	holder.name = "ScenePack"
+	add_child(holder)
+	_build_snow_membrane(holder)
+	_build_boss_arena(holder)
+	_build_backdrop_ring(holder, "distant_peaks.glb", 3.2)
+	_build_backdrop_ring(holder, "dead_forest.glb", 3.8)
+
+func _pack_mesh(file: String) -> MeshInstance3D:
+	var scene := load(SCENE_PACK_DIR + file) as PackedScene
+	if scene == null:
+		push_warning("Field v5: scene pack asset missing: %s" % file)
+		return null
+	var inst := scene.instantiate() as Node3D
+	var found := inst.find_children("", "MeshInstance3D", true, false)
+	if found.is_empty():
+		push_warning("Field v5: scene pack asset has no mesh: %s" % file)
+		return null
+	return found[0] as MeshInstance3D
+
+func _build_snow_membrane(holder: Node3D) -> void:
+	var src := _pack_mesh("snow_ground.glb")
+	if src == null:
+		return
+	var arrays := src.mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	# Tint down: authored snow albedo is daylight-bright and washes out the
+	# night scene (VM capture 2026-12-22); align with moonlit terrain tone.
+	var material := (src.mesh.surface_get_material(0) as StandardMaterial3D).duplicate() as StandardMaterial3D
+	if material != null:
+		material.albedo_color = Color(0.36, 0.42, 0.56)
+	for t in SNOW_TILE_CENTERS.size():
+		var center: Vector2 = SNOW_TILE_CENTERS[t]
+		var conformed := PackedVector3Array()
+		var normals := PackedVector3Array()
+		conformed.resize(verts.size())
+		normals.resize(verts.size())
+		for i in verts.size():
+			var wx := center.x + verts[i].x
+			var wz := center.y + verts[i].z
+			var wy := height_at(wx, wz) + SNOW_MEMBRANE_LIFT
+			# Keep the membrane below the flat arena disc inside its radius;
+			# terrain undulation otherwise pokes through the stone top.
+			if Vector2(wx, wz).distance_to(ARENA_CENTER) < ARENA_DIAMETER * 0.55:
+				wy = minf(wy, height_at(ARENA_CENTER.x, ARENA_CENTER.y) + 0.02)
+			conformed[i] = Vector3(verts[i].x, wy, verts[i].z)
+			var e := 1.5
+			normals[i] = Vector3(
+				height_at(wx - e, wz) - height_at(wx + e, wz), 2.0 * e,
+				height_at(wx, wz - e) - height_at(wx, wz + e)).normalized()
+		var tile_arrays := arrays.duplicate()
+		tile_arrays[Mesh.ARRAY_VERTEX] = conformed
+		tile_arrays[Mesh.ARRAY_NORMAL] = normals
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, tile_arrays)
+		if material != null:
+			mesh.surface_set_material(0, material)
+		var mi := MeshInstance3D.new()
+		mi.name = "snow_membrane_%d" % t
+		mi.mesh = mesh
+		mi.position = Vector3(center.x, 0.0, center.y)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		holder.add_child(mi)
+
+func _build_boss_arena(holder: Node3D) -> void:
+	var scene := load(SCENE_PACK_DIR + "boss_arena_game.glb") as PackedScene
+	if scene == null:
+		push_warning("Field v5: boss arena missing")
+		return
+	var inst := scene.instantiate() as Node3D
+	inst.name = "boss_arena"
+	var ground_y := height_at(ARENA_CENTER.x, ARENA_CENTER.y)
+	# Sink the raised platform so its walkable top disc matches terrain height;
+	# rim stones stay above ground as arena dressing. No new collision.
+	inst.position = Vector3(ARENA_CENTER.x,
+		ground_y + 0.10 - ARENA_TOP_LOCAL_Y * ARENA_DIAMETER, ARENA_CENTER.y)
+	inst.scale = Vector3.ONE * ARENA_DIAMETER
+	# TRELLIS export ships metallicFactor=1; stone arena must be dielectric.
+	for node in inst.find_children("", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		var mat := mi.mesh.surface_get_material(0) as StandardMaterial3D
+		if mat != null:
+			var fixed := mat.duplicate() as StandardMaterial3D
+			fixed.metallic = 0.0
+			fixed.roughness = 0.92
+			mi.material_override = fixed
+	holder.add_child(inst)
+
+func _build_backdrop_ring(holder: Node3D, file: String, scale_m: float) -> void:
+	var scene := load(SCENE_PACK_DIR + file) as PackedScene
+	if scene == null:
+		push_warning("Field v5: backdrop card missing: %s" % file)
+		return
+	for i in BACKDROP_RING_COUNT:
+		var inst := scene.instantiate() as Node3D
+		inst.name = "%s_%d" % [file.get_basename(), i]
+		inst.rotation_degrees = Vector3(0.0, i * 360.0 / BACKDROP_RING_COUNT, 0.0)
+		inst.scale = Vector3.ONE * scale_m
+		inst.position = Vector3(0.0, -2.0, 0.0)
+		for node in inst.find_children("", "MeshInstance3D", true, false):
+			(node as MeshInstance3D).cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		holder.add_child(inst)
 
 # Snow skirts: a low radial mound disc under each grounded prop, vertex-alpha
 # faded at the rim, so props sit in drifted snow instead of on a hard seam.
